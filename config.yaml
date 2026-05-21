@@ -1,0 +1,43 @@
+models:
+  qwen_text:
+    endpoint: "http://192.168.48.114:9993/v1/chat/completions"
+    model: "Qwen3-VL-235B-A22B-Instruct-AWQ"
+    api_key_env: "QWEN_API_KEY"
+
+  qwen_vl:
+    endpoint: "http://192.168.48.114:9993/v1/chat/completions"
+    model: "Qwen3-VL-235B-A22B-Instruct-AWQ"
+    api_key_env: "QWEN_API_KEY"
+
+processing:
+  llm_max_pairs: 20
+  temperature: 0
+  use_cache: true
+
+  # 页级文本质量判断
+  min_text_chars: 50
+
+  # OCR 渲染参数
+  render_dpi: 200
+  max_image_side: 2500
+  ocr_concurrency: 4
+
+  # 块级匹配阈值
+  match_threshold: 0.65
+  high_confidence_threshold: 0.85
+
+  # 置信度阈值（低于此值触发 need_human_review）
+  extraction_confidence_threshold: 0.75
+  match_confidence_threshold: 0.75
+  diff_confidence_threshold: 0.70
+
+ocr:
+  mode: "structured_with_fallback"   # structured_with_fallback / blocks_only
+  structured_fallback: true
+  validate_clause_no: true
+  enable_sequence_diagnostics: true
+
+output:
+  json: true
+  excel: true
+

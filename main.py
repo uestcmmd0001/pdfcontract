@@ -1,0 +1,478 @@
+from __future__ import annotations
+"""PDF 对比系统主入口。
+
+用法：
+  python3 -m pdf_compare.main \\
+    --left a.pdf \\
+    --right b.pdf \\
+    --run-dir runs/test \\
+    --config pdf_compare/config.yaml
+"""
+
+import argparse
+import json
+import logging
+import os
+import sys
+from dataclasses import asdict
+from pathlib import Path
+
+logger = logging.getLogger("pdf_compare")
+
+
+def load_config(config_path: str) -> dict:
+    try:
+        import yaml
+        with open(config_path, encoding="utf-8") as f:
+            return yaml.safe_load(f) or {}
+    except Exception as e:
+        logger.warning(f"配置文件加载失败，使用默认配置: {e}")
+        return {}
+
+
+def get_output_path(run_dir: str | Path, filename: str) -> Path:
+    p = Path(run_dir) / "output" / filename
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def main():
+    parser = argparse.ArgumentParser(description="PDF 合同对比系统 P0")
+    parser.add_argument("--left", required=True, help="左侧 PDF（基准）")
+    parser.add_argument("--right", required=True, help="右侧 PDF（待核）")
+    parser.add_argument("--run-dir", required=True, help="运行目录")
+    parser.add_argument("--config", default="pdf_compare/config.yaml", help="配置文件路径")
+    parser.add_argument("--dry-run", action="store_true", help="干跑模式，跳过 LLM 调用")
+    args = parser.parse_args()
+
+    run_dir = Path(args.run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    # 初始化日志
+    from pmod.utils.logger import setup_logger
+    setup_logger(str(run_dir), name="pdf_compare")
+
+    logger.info("=" * 60)
+    logger.info("PDF 对比系统启动")
+    logger.info(f"左侧: {args.left}")
+    logger.info(f"右侧: {args.right}")
+    logger.info(f"运行目录: {run_dir}")
+    logger.info("=" * 60)
+
+    config = load_config(args.config)
+    proc = config.get("processing", {})
+    models = config.get("models", {})
+
+    # ── 步骤 1：页级识别 ──────────────────────────────────────────
+    logger.info("步骤 1/8: 页级文件识别")
+    from pmod.inspectors.pdf_page_inspector import inspect_pdf_by_page
+
+    min_chars = int(proc.get("min_text_chars", 50))
+    left_info = inspect_pdf_by_page(args.left, min_text_chars=min_chars)
+    right_info = inspect_pdf_by_page(args.right, min_text_chars=min_chars)
+
+    logger.info(f"左侧: {left_info['page_count']}页 pdf_type={left_info['pdf_type']}")
+    logger.info(f"右侧: {right_info['page_count']}页 pdf_type={right_info['pdf_type']}")
+
+    from pmod.exporters.json_exporter import save_intermediate
+    save_intermediate(run_dir, "left_page_inspection.json", left_info)
+    save_intermediate(run_dir, "right_page_inspection.json", right_info)
+
+    # ── 步骤 2：内容获取（文本提取 + OCR） ───────────────────────
+    logger.info("步骤 2/8: 内容获取")
+    ocr_cfg = config.get("ocr", {})
+    left_blocks, _left_ocr_clauses, _left_ocr_diag = _parse_pdf(
+        args.left, left_info, "left", run_dir, proc, models, args.dry_run, ocr_cfg
+    )
+    right_blocks, _right_ocr_clauses, _right_ocr_diag = _parse_pdf(
+        args.right, right_info, "right", run_dir, proc, models, args.dry_run, ocr_cfg
+    )
+    logger.info(f"左侧: {len(left_blocks)} 个文本块 + {len(_left_ocr_clauses)} 个OCR条款块")
+    logger.info(f"右侧: {len(right_blocks)} 个文本块 + {len(_right_ocr_clauses)} 个OCR条款块")
+
+    # ── 步骤 3：文本归一化 ────────────────────────────────────────
+    logger.info("步骤 3/8: 文本归一化")
+    from pmod.processing.normalizer import normalize_blocks
+
+    left_blocks = normalize_blocks(left_blocks)
+    right_blocks = normalize_blocks(right_blocks)
+
+    save_intermediate(run_dir, "left_blocks.json", left_blocks)
+    save_intermediate(run_dir, "right_blocks.json", right_blocks)
+
+    # ── 步骤 4：条款块生成 ────────────────────────────────────────
+    logger.info("步骤 4/8: 条款块生成")
+    from pmod.processing.block_builder import build_clause_blocks
+
+    left_clauses = build_clause_blocks(left_blocks)
+    right_clauses = build_clause_blocks(right_blocks)
+
+    # 合并结构化 OCR 直出的条款（扫描页已经是 ClauseBlock，文本页走 block_builder）
+    left_clauses = left_clauses + _left_ocr_clauses
+    right_clauses = right_clauses + _right_ocr_clauses
+    # 按页码排序
+    left_clauses.sort(key=lambda c: (c.page_start, c.clause_id))
+    right_clauses.sort(key=lambda c: (c.page_start, c.clause_id))
+
+    logger.info(f"左侧: {len(left_clauses)} 个条款块，右侧: {len(right_clauses)} 个条款块")
+    save_intermediate(run_dir, "left_clauses.json", left_clauses)
+    save_intermediate(run_dir, "right_clauses.json", right_clauses)
+
+    # ── 步骤 4.5：条款重建诊断 ───────────────────────────────────
+    ocr_cfg = config.get("ocr", {})
+    if ocr_cfg.get("enable_sequence_diagnostics", True):
+        from pmod.processing.clause_sequence_diagnostics import (
+            save_clause_reconstruction_diagnostics,
+        )
+        save_clause_reconstruction_diagnostics(
+            run_dir, left_clauses, right_clauses,
+            _left_ocr_diag, _right_ocr_diag,
+        )
+
+    # ── 步骤 5：块级匹配 ──────────────────────────────────────────
+    logger.info("步骤 5/8: 块级匹配")
+    from pmod.processing.matcher import match_clause_blocks
+
+    match_threshold = float(proc.get("match_threshold", 0.65))
+    high_conf = float(proc.get("high_confidence_threshold", 0.85))
+    pairs, _resolution_examples = match_clause_blocks(left_clauses, right_clauses, match_threshold, high_conf)
+
+    save_intermediate(run_dir, "matched_pairs.json", pairs)
+
+    # ── 步骤 5.5：匹配质量诊断 ───────────────────────────────────
+    from pmod.processing.match_diagnostics import save_match_diagnostics
+
+    _left_map_diag = {c.clause_id: c for c in left_clauses}
+    _right_map_diag = {c.clause_id: c for c in right_clauses}
+    save_match_diagnostics(run_dir, pairs, _left_map_diag, _right_map_diag,
+                           resolution_examples=_resolution_examples)
+
+    # ── 步骤 6：证据抽取 ──────────────────────────────────────────
+    logger.info("步骤 6/8: 字段证据抽取")
+    from pmod.processing.evidence_builder import build_field_evidence
+
+    left_map = {c.clause_id: c for c in left_clauses}
+    right_map = {c.clause_id: c for c in right_clauses}
+    evidence_map = build_field_evidence(pairs, left_map, right_map)
+
+    evidence_serializable = {
+        k: [asdict(e) for e in v] for k, v in evidence_map.items()
+    }
+    save_intermediate(run_dir, "evidence.json", evidence_serializable)
+
+    # ── 步骤 7：LLM 语义判断 ──────────────────────────────────────
+    logger.info("步骤 7/8: LLM 语义判断")
+    from pmod.llm.semantic_judge import judge_pairs_with_llm
+    from pmod.utils.cache import FileCache
+
+    cache_dir = run_dir / "intermediate" / "llm_cache"
+    cache = FileCache(cache_dir)
+    max_pairs = int(proc.get("llm_max_pairs", 20))
+
+    if args.dry_run:
+        logger.info("干跑模式，跳过 LLM 调用")
+        from pmod.models.schemas import LLMJudgeResult
+        llm_results = [
+            LLMJudgeResult(
+                pair_id=p.pair_id,
+                is_different=False,
+                diff_type="未调用LLM（干跑）",
+                severity="none",
+                summary="干跑模式跳过",
+                diff_confidence=0.5,
+                need_human_review=p.need_human_review,
+            )
+            for p in pairs
+        ]
+    else:
+        from pmod.llm.qwen_client import QwenClient
+        qwen_cfg = models.get("qwen_text", {})
+        api_key = os.environ.get(qwen_cfg.get("api_key_env", "QWEN_API_KEY"), "")
+        client = QwenClient(
+            endpoint=qwen_cfg.get("endpoint", ""),
+            model=qwen_cfg.get("model", ""),
+            api_key=api_key,
+            timeout=120,
+        )
+        llm_results = judge_pairs_with_llm(
+            pairs, left_map, right_map, evidence_map, client, cache, max_pairs
+        )
+
+    save_intermediate(run_dir, "llm_results.json", llm_results)
+
+    # ── 步骤 8：合并结果 + 导出 ───────────────────────────────────
+    logger.info("步骤 8/8: 合并结果并导出")
+
+    ext_thr = float(proc.get("extraction_confidence_threshold", 0.75))
+    match_thr = float(proc.get("match_confidence_threshold", 0.75))
+    diff_thr = float(proc.get("diff_confidence_threshold", 0.70))
+
+    diff_results = _merge_results(
+        pairs, left_map, right_map, llm_results,
+        ext_thr, match_thr, diff_thr,
+    )
+
+    from pmod.exporters.json_exporter import save_output
+    from pmod.exporters.excel_exporter import export_excel
+
+    save_output(run_dir, "diff_results.json", diff_results)
+    export_excel(run_dir, diff_results)
+
+    logger.info("=" * 60)
+    logger.info("比对完成！")
+    logger.info(f"  差异数量: {len(diff_results)}")
+    logger.info(f"  JSON:  {run_dir}/output/diff_results.json")
+    logger.info(f"  Excel: {run_dir}/output/diff_results.xlsx")
+    logger.info("=" * 60)
+
+
+def _merge_results(
+    pairs, left_map, right_map, llm_results,
+    ext_thr, match_thr, diff_thr,
+):
+    from pmod.models.schemas import DiffResult
+
+    llm_map = {r.pair_id: r for r in llm_results}
+    diff_results = []
+    diff_counter = 0
+
+    for pair in pairs:
+        llm = llm_map.get(pair.pair_id)
+        if not llm or not llm.is_different:
+            continue
+        if llm.diff_type in ("无差异", "未调用LLM", "未调用LLM（干跑）"):
+            continue
+
+        diff_counter += 1
+        diff_id = f"diff_{diff_counter:04d}"
+
+        lc = left_map.get(pair.left_clause_id or "")
+        rc = right_map.get(pair.right_clause_id or "")
+
+        left_text = lc.text if lc else ""
+        right_text = rc.text if rc else ""
+        left_pages = list(range(lc.page_start, lc.page_end + 1)) if lc else []
+        right_pages = list(range(rc.page_start, rc.page_end + 1)) if rc else []
+
+        is_presence_type = pair.match_type in ("extra_in_right", "missing_in_right")
+
+        # 三类置信度
+        extraction_conf = min(
+            lc.confidence if lc and lc.confidence else 0.5,
+            rc.confidence if rc and rc.confidence else 0.5,
+        ) if (lc or rc) else 0.5
+        diff_conf = llm.diff_confidence
+
+        # 新增/缺失类：match_confidence 无意义，改用 presence_confidence
+        if is_presence_type:
+            match_conf = None
+            existing_clause = rc if pair.match_type == "extra_in_right" else lc
+            presence_conf = existing_clause.confidence if existing_clause and existing_clause.confidence else 0.8
+            overall = min(presence_conf, diff_conf)
+        else:
+            match_conf = pair.match_confidence
+            presence_conf = None
+            overall = min(extraction_conf, match_conf, diff_conf)
+
+        if overall >= 0.90:
+            conf_level = "high"
+        elif overall >= 0.70:
+            conf_level = "medium"
+        else:
+            conf_level = "low"
+
+        # 复核原因
+        review_reasons = []
+        if extraction_conf < ext_thr and not is_presence_type:
+            review_reasons.append(f"提取置信度低({extraction_conf:.2f})")
+        if match_conf is not None and match_conf < match_thr:
+            review_reasons.append(f"匹配置信度低({match_conf:.2f})")
+        if diff_conf < diff_thr:
+            review_reasons.append(f"判断置信度低({diff_conf:.2f})")
+
+        # 新增/缺失类用业务语言描述复核原因
+        if is_presence_type and not review_reasons:
+            if pair.match_type == "extra_in_right":
+                review_reasons.append("右侧存在新增内容，建议确认是否属于业务允许新增")
+            else:
+                review_reasons.append("左侧内容在右侧未找到对应内容，建议人工复核")
+        elif llm.need_human_review and not review_reasons:
+            review_reasons.append("LLM 建议人工复核")
+
+        need_review = bool(review_reasons) or llm.need_human_review
+
+        final_diff_type = llm.diff_type
+        final_severity = llm.severity
+        final_summary = llm.summary
+
+        # ── 目录错配兜底 ──────────────────────────────────────────
+        # 当满足以下条件时，降级为"疑似目录错配/签章遮挡导致OCR不完整"：
+        # 1. 差异类型为实质变化/缺失/新增
+        # 2. 一侧文本极短（疑似目录条目或签章遮挡）
+        # 3. 同侧存在重复 clause_no（非弱编号）
+        if final_diff_type in ("实质变化", "缺失", "新增"):
+            from pmod.utils.text_utils import is_weak_clause_no
+
+            def _has_meaningful_duplicate_no(clause, all_clauses_map) -> bool:
+                if not clause:
+                    return False
+                no = (clause.clause_no or "").strip()
+                if not no:
+                    return False
+                if is_weak_clause_no(no):
+                    return False
+                count = sum(1 for c in all_clauses_map.values()
+                            if (c.clause_no or "").strip() == no
+                            and c.source_file == clause.source_file)
+                return count > 1
+
+            lc_dup = _has_meaningful_duplicate_no(lc, left_map)
+            rc_dup = _has_meaningful_duplicate_no(rc, right_map)
+            left_short = len((left_text or "").strip()) < 60
+            right_short = len((right_text or "").strip()) < 60
+
+            if (lc_dup or rc_dup) and (left_short or right_short):
+                final_diff_type = "疑似目录错配/签章遮挡导致OCR不完整"
+                final_severity = "medium" if final_severity == "high" else final_severity
+                final_summary = (
+                    "同名条款存在多个候选（可能含目录条目），"
+                    "且一侧OCR文本不完整，疑似匹配到目录条目或签章遮挡，需人工核查原件"
+                )
+                if "同名条款存在多个候选" not in " ".join(review_reasons):
+                    review_reasons.append("同名条款存在多个候选，可能匹配到目录条目")
+                if "扫描件疑似受签章" not in " ".join(review_reasons):
+                    review_reasons.append("扫描件疑似受签章/公章遮挡，OCR文本不完整，建议核查原件")
+                need_review = True
+
+        diff_results.append(DiffResult(
+            diff_id=diff_id,
+            pair_id=pair.pair_id,
+            diff_type=final_diff_type,
+            severity=final_severity,
+            summary=final_summary,
+            details=llm.details,
+            left_text=left_text,
+            right_text=right_text,
+            left_pages=left_pages,
+            right_pages=right_pages,
+            extraction_confidence=round(extraction_conf, 4),
+            match_confidence=round(match_conf, 4) if match_conf is not None else None,
+            diff_confidence=round(diff_conf, 4),
+            presence_confidence=round(presence_conf, 4) if presence_conf is not None else None,
+            confidence_level=conf_level,
+            need_human_review=need_review,
+            review_reasons=review_reasons,
+        ))
+
+    return diff_results
+
+
+def _parse_pdf(
+    pdf_path: str,
+    page_info: dict,
+    source_file: str,
+    run_dir: Path,
+    proc: dict,
+    models: dict,
+    dry_run: bool,
+    ocr_cfg: dict | None = None,
+) -> tuple:
+    """
+    混合型 PDF 解析。
+
+    Returns:
+        (text_blocks, ocr_clauses, ocr_diag)
+        text_blocks:  文本型页面的 DocumentBlock 列表（后续走 block_builder）
+        ocr_clauses:  扫描型页面结构化 OCR 直出的 ClauseBlock 列表（跳过 block_builder）
+        ocr_diag:     OCR 诊断信息 dict
+    """
+    from pmod.parsers.pdf_text_parser import parse_pdf_text_pages
+    from pmod.parsers.pdf_renderer import render_scanned_pages
+    from pmod.utils.cache import FileCache
+
+    ocr_cfg = ocr_cfg or {}
+    use_structured = ocr_cfg.get("mode", "structured_with_fallback") == "structured_with_fallback"
+
+    pages = page_info["pages"]
+    text_pages = [p for p in pages if p["recommended_parser"] == "pymupdf_text"]
+    ocr_page_nos = [p["page"] for p in pages if p["recommended_parser"] == "ocr"]
+
+    text_blocks = []
+    ocr_clauses = []
+    ocr_diag: dict = {}
+
+    # 文本型页面
+    if text_pages:
+        text_blocks = parse_pdf_text_pages(pdf_path, text_pages, source_file=source_file)
+        logger.info(f"{source_file}: 文本提取 {len(text_pages)} 页 -> {len(text_blocks)} 个块")
+
+    # 扫描型页面
+    if ocr_page_nos:
+        pages_dir = run_dir / "pages" / source_file
+        ocr_dir = run_dir / "ocr" / source_file
+
+        if dry_run:
+            logger.info(f"{source_file}: 干跑模式，跳过 OCR ({len(ocr_page_nos)} 页)")
+            from pmod.parsers.ocr_vlm import ocr_pages_dry_run
+            dry_blocks = ocr_pages_dry_run(ocr_page_nos, source_file)
+            # 干跑时退化为普通 blocks，不走结构化
+            text_blocks.extend(dry_blocks)
+            ocr_diag = {"total_pages": len(ocr_page_nos), "structured_success_pages": 0,
+                        "fallback_pages": len(ocr_page_nos),
+                        "fallback_reasons": {"dry_run": len(ocr_page_nos)},
+                        "clauses_from_structured_ocr": 0, "clauses_from_fallback": 0}
+        else:
+            dpi = int(proc.get("render_dpi", 200))
+            max_side = int(proc.get("max_image_side", 2500))
+            use_cache = bool(proc.get("use_cache", True))
+            image_map = render_scanned_pages(
+                pdf_path, ocr_page_nos, pages_dir,
+                dpi=dpi, max_side=max_side, use_cache=use_cache,
+            )
+
+            vl_cfg = models.get("qwen_vl", {})
+            api_key = os.environ.get(vl_cfg.get("api_key_env", "QWEN_API_KEY"), "") or None
+            from pmod.llm.qwen_client import QwenClient
+            vl_client = QwenClient(
+                endpoint=vl_cfg.get("endpoint", ""),
+                model=vl_cfg.get("model", ""),
+                api_key=api_key,
+                timeout=180,
+            )
+            ocr_cache = FileCache(ocr_dir / "cache")
+            max_workers = int(proc.get("ocr_concurrency", 4))
+
+            if use_structured:
+                from pmod.parsers.ocr_clause_qwen_vl import structured_ocr_pages
+                ocr_clauses, ocr_diag = structured_ocr_pages(
+                    image_map, vl_client, ocr_cache, ocr_dir,
+                    source_file=source_file, max_workers=max_workers,
+                    enable_structured=True,
+                )
+                logger.info(
+                    f"{source_file}: 结构化OCR {len(ocr_page_nos)} 页 -> "
+                    f"{len(ocr_clauses)} 个条款块 "
+                    f"(结构化={ocr_diag.get('structured_success_pages',0)} "
+                    f"fallback={ocr_diag.get('fallback_pages',0)})"
+                )
+            else:
+                from pmod.parsers.ocr_vlm import ocr_pages
+                ocr_blocks = ocr_pages(
+                    image_map, vl_client, ocr_cache, ocr_dir,
+                    source_file=source_file, max_workers=max_workers,
+                )
+                text_blocks.extend(ocr_blocks)
+                ocr_diag = {"total_pages": len(ocr_page_nos), "structured_success_pages": 0,
+                            "fallback_pages": len(ocr_page_nos),
+                            "fallback_reasons": {"blocks_only": len(ocr_page_nos)},
+                            "clauses_from_structured_ocr": 0,
+                            "clauses_from_fallback": len(ocr_blocks)}
+                logger.info(f"{source_file}: 普通OCR {len(ocr_page_nos)} 页 -> {len(ocr_blocks)} 个块")
+
+    text_blocks.sort(key=lambda b: (b.page, b.block_id))
+    return text_blocks, ocr_clauses, ocr_diag
+
+
+if __name__ == "__main__":
+    main()
+

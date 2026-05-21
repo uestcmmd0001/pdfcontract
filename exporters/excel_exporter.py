@@ -1,0 +1,104 @@
+from __future__ import annotations
+"""Excel 导出 — 生成差异清单。"""
+
+import logging
+from dataclasses import asdict
+from pathlib import Path
+
+from pmod.models.schemas import DiffResult
+
+logger = logging.getLogger("pdf_compare")
+
+try:
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    _OPENPYXL_AVAILABLE = True
+except ImportError:
+    _OPENPYXL_AVAILABLE = False
+
+
+_SEVERITY_COLORS = {
+    "high":   "FFCCCC",
+    "medium": "FFF2CC",
+    "low":    "E2EFDA",
+    "none":   "FFFFFF",
+}
+
+_HEADERS = [
+    "序号", "差异类型", "严重程度",
+    "左侧页码", "右侧页码",
+    "左侧原文", "右侧原文",
+    "差异说明",
+    "提取置信度", "匹配置信度", "存在置信度", "判断置信度", "置信等级",
+    "是否需要人工复核", "复核原因",
+    "diff_id", "pair_id",
+]
+
+
+def export_excel(run_dir: str | Path, diff_results: list[DiffResult]) -> Path:
+    output_path = Path(run_dir) / "output" / "diff_results.xlsx"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if not _OPENPYXL_AVAILABLE:
+        logger.warning("openpyxl 未安装，跳过 Excel 导出")
+        return output_path
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "差异清单"
+
+    # 表头
+    header_font = Font(bold=True)
+    for col, header in enumerate(_HEADERS, start=1):
+        cell = ws.cell(row=1, column=col, value=header)
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", wrap_text=True)
+
+    # 数据行
+    for row_idx, diff in enumerate(diff_results, start=2):
+        severity = diff.severity
+        fill_color = _SEVERITY_COLORS.get(severity, "FFFFFF")
+        fill = PatternFill(start_color=fill_color, end_color=fill_color, fill_type="solid")
+
+        left_pages_str = ",".join(str(p) for p in diff.left_pages) if diff.left_pages else ""
+        right_pages_str = ",".join(str(p) for p in diff.right_pages) if diff.right_pages else ""
+        review_reasons_str = "；".join(diff.review_reasons) if diff.review_reasons else ""
+
+        row_data = [
+            row_idx - 1,
+            diff.diff_type,
+            _severity_label(severity),
+            left_pages_str,
+            right_pages_str,
+            diff.left_text[:500] if diff.left_text else "",
+            diff.right_text[:500] if diff.right_text else "",
+            diff.summary,
+            round(diff.extraction_confidence, 3),
+            round(diff.match_confidence, 3) if diff.match_confidence is not None else "N/A（新增/缺失）",
+            round(diff.presence_confidence, 3) if diff.presence_confidence is not None else "N/A（已匹配）",
+            round(diff.diff_confidence, 3),
+            diff.confidence_level,
+            "是" if diff.need_human_review else "否",
+            review_reasons_str,
+            diff.diff_id,
+            diff.pair_id,
+        ]
+
+        for col, value in enumerate(row_data, start=1):
+            cell = ws.cell(row=row_idx, column=col, value=value)
+            cell.fill = fill
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+
+    # 列宽
+    col_widths = [6, 16, 10, 10, 10, 50, 50, 40, 12, 16, 16, 12, 10, 12, 30, 20, 20]
+    for col, width in enumerate(col_widths, start=1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(col)].width = width
+
+    ws.freeze_panes = "A2"
+    wb.save(str(output_path))
+    logger.info(f"Excel 导出完成: {output_path} ({len(diff_results)} 条差异)")
+    return output_path
+
+
+def _severity_label(severity: str) -> str:
+    return {"high": "高", "medium": "中", "low": "低", "none": "无"}.get(severity, severity)
