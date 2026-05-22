@@ -32,7 +32,10 @@ from pmod.llm.prompts import (
 )
 from pmod.models.schemas import ClauseBlock, DocumentBlock
 from pmod.utils.cache import FileCache
-from pmod.utils.text_utils import detect_clause_no, is_noise_line
+from pmod.utils.text_utils import (
+    detect_clause_no, is_noise_line,
+    infer_parent_no, build_clause_path, infer_block_role, update_context_stack,
+)
 
 logger = logging.getLogger("pdf_compare")
 
@@ -136,11 +139,12 @@ def _validate_and_split_clause(
     raw_clause: dict,
     page_no: int,
     source_file: str,
-    clause_counter: list,  # 用 list 做可变计数器
+    clause_counter: list,
+    context_stack: list,   # 可变列表，函数内会更新
 ) -> list[ClauseBlock]:
     """
     校验单个 VLM 返回的 clause，做 mid-block split 和 clause_no 复核。
-    返回一个或多个 ClauseBlock。
+    返回一个或多个 ClauseBlock，同时更新 context_stack。
     """
     text = (raw_clause.get("text") or "").strip()
     if not text:
@@ -161,7 +165,8 @@ def _validate_and_split_clause(
         clause_no = vlm_clause_no or detected_no
 
     sub_clauses = _mid_block_split(text, page_no, source_file, clause_no, vlm_title,
-                                   continuation, vlm_confidence, clause_counter)
+                                   continuation, vlm_confidence, clause_counter,
+                                   context_stack)
     return sub_clauses
 
 
@@ -174,6 +179,7 @@ def _mid_block_split(
     continuation: bool,
     confidence: float,
     clause_counter: list,
+    context_stack: list,   # 可变列表，函数内会更新
 ) -> list[ClauseBlock]:
     """
     对 text 做行级扫描，遇到新条款编号就切分。
@@ -216,13 +222,25 @@ def _mid_block_split(
 
         clause_counter[0] += 1
         clause_id = f"{source_file}_scl_{clause_counter[0]:04d}"
-        is_cont = continuation and idx == 0
+
+        # 更新上下文栈
+        if seg_no:
+            context_stack[:] = update_context_stack(context_stack, seg_no)
+
+        # 层级信息
+        parent_no = infer_parent_no(seg_no) if seg_no else None
+        seg_title = first_title if idx == 0 else detect_clause_no(seg_lines[0].strip())
+        clause_path = build_clause_path(
+            seg_no,
+            context_stack[:-1] if context_stack and context_stack[-1] == seg_no else context_stack
+        )
+        block_role = infer_block_role(seg_no, seg_title, seg_text, context_stack)
 
         result.append(ClauseBlock(
             clause_id=clause_id,
             source_file=source_file,
             clause_no=seg_no,
-            title=first_title if idx == 0 else detect_clause_no(seg_lines[0].strip()),
+            title=seg_title,
             text=seg_text,
             source_blocks=[f"{source_file}_ocr_p{page_no:03d}"],
             page_start=page_no,
@@ -230,6 +248,9 @@ def _mid_block_split(
             bbox_list=[],
             anchor_type="strong" if seg_no else "none",
             confidence=round(confidence if idx == 0 else confidence * 0.9, 4),
+            parent_no=parent_no,
+            clause_path=clause_path,
+            block_role=block_role,
         ))
 
     return result
@@ -238,13 +259,7 @@ def _mid_block_split(
 # ── continuation 合并 ─────────────────────────────────────────────────────────
 
 def _merge_continuations(clauses: list[ClauseBlock]) -> list[ClauseBlock]:
-    """
-    将 continuation=True 的条款合并到前一个相同 clause_no 或最近条款。
-    注意：ClauseBlock 没有 continuation 字段，通过 clause_id 后缀 _cont 标记。
-    这里通过检查 text 是否以条款编号开头来判断是否是续文。
-    """
-    # 简单策略：如果一个 clause 的 text 不以任何条款编号开头，且前一个 clause 存在，
-    # 则合并到前一个 clause
+    """将续文条款合并到前一个条款，保留层级信息。"""
     if not clauses:
         return clauses
 
@@ -252,7 +267,6 @@ def _merge_continuations(clauses: list[ClauseBlock]) -> list[ClauseBlock]:
     for c in clauses:
         detected = detect_clause_no(c.text or "")
         if not detected and merged:
-            # 续文，合并到前一个
             prev = merged[-1]
             merged[-1] = ClauseBlock(
                 clause_id=prev.clause_id,
@@ -266,6 +280,9 @@ def _merge_continuations(clauses: list[ClauseBlock]) -> list[ClauseBlock]:
                 bbox_list=prev.bbox_list + c.bbox_list,
                 anchor_type=prev.anchor_type,
                 confidence=min(prev.confidence or 0.8, c.confidence or 0.8),
+                parent_no=prev.parent_no,
+                clause_path=prev.clause_path,
+                block_role=prev.block_role,
             )
         else:
             merged.append(c)
@@ -422,6 +439,8 @@ def structured_ocr_pages(
     # 按页码顺序组装 ClauseBlock
     all_clauses: list[ClauseBlock] = []
     clause_counter = [0]
+    # 跨页共享的上下文栈，保证跨页条款层级连续
+    context_stack: list[str] = []
 
     diag = {
         "total_pages": len(image_map),
@@ -436,11 +455,10 @@ def structured_ocr_pages(
         data, mode = page_results[page_no]
 
         if mode == "structured":
-            # data 是 clauses list
             page_clauses: list[ClauseBlock] = []
             for raw_c in (data or []):
                 page_clauses.extend(
-                    _validate_and_split_clause(raw_c, page_no, source_file, clause_counter)
+                    _validate_and_split_clause(raw_c, page_no, source_file, clause_counter, context_stack)
                 )
             page_clauses = _merge_continuations(page_clauses)
             all_clauses.extend(page_clauses)
@@ -448,7 +466,6 @@ def structured_ocr_pages(
             diag["clauses_from_structured_ocr"] += len(page_clauses)
 
         else:
-            # data 是普通 OCR result dict 或 None
             reason = mode if mode != "blocks_only" else "blocks_only"
             diag["fallback_reasons"][reason] = diag["fallback_reasons"].get(reason, 0) + 1
             diag["fallback_pages"] += 1

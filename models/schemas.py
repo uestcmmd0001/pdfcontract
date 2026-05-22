@@ -35,6 +35,10 @@ class ClauseBlock:
     bbox_list: list            # 所有 source_blocks 的 bbox 列表
     anchor_type: Optional[str] = None   # strong / weak / none
     confidence: Optional[float] = None  # extraction_confidence 均值
+    # 层级信息（P1A-2 新增）
+    parent_no: Optional[str] = None          # 直接父条款编号，如 11.1 的 parent_no=11
+    clause_path: list[str] = field(default_factory=list)  # 完整路径，如 ["第二部分","三","11","11.1"]
+    block_role: Optional[str] = None         # body_clause / appendix_toc / appendix_body / table / signature / unknown
 
 
 @dataclass

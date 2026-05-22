@@ -177,8 +177,39 @@ def save_match_diagnostics(
     """生成并保存 match_diagnostics.json，返回文件路径。"""
     diag = build_match_diagnostics(pairs, left_map, right_map)
 
-    # 加入重复候选解析记录
-    diag["duplicate_clause_resolution_examples"] = resolution_examples or []
+    # 分离上下文诊断和重复候选解析
+    ctx_stats = {}
+    real_resolution = []
+    for item in (resolution_examples or []):
+        if "__context_stats__" in item:
+            ctx_stats = item["__context_stats__"]
+        else:
+            real_resolution.append(item)
+
+    diag["duplicate_clause_resolution_examples"] = real_resolution
+
+    # P1A-3 弱编号上下文约束诊断
+    diag["weak_context_diagnostics"] = {
+        # 候选对级别（每次 _score_pair_detailed 调用都计数）
+        "candidate_weak_context_checked_count": ctx_stats.get("candidate_checked", 0),
+        "candidate_weak_context_boosted_count": ctx_stats.get("candidate_boosted", 0),
+        "candidate_weak_context_downgraded_count": ctx_stats.get("candidate_downgraded", 0),
+        "candidate_role_mismatch_count": ctx_stats.get("candidate_role_mismatch", 0),
+        # final-pair 级别（最终选中的匹配对）
+        "final_pair_boosted_count": sum(
+            1 for ex in ctx_stats.get("examples", []) if ex.get("reason") == "weak_context_boosted"
+        ),
+        "final_pair_downgraded_count": sum(
+            1 for ex in ctx_stats.get("examples", []) if ex.get("reason") == "weak_context_downgraded"
+        ),
+        "final_pair_role_mismatch_count": len(ctx_stats.get("role_mismatch_examples", [])),
+        # 被拒绝的条款（降分后低于阈值）
+        "rejected_count": ctx_stats.get("rejected", 0),
+        # 详细示例
+        "final_affected_pair_examples": ctx_stats.get("examples", []),
+        "rejected_examples": ctx_stats.get("rejected_examples", []),
+        "role_mismatch_examples": ctx_stats.get("role_mismatch_examples", []),
+    }
 
     out_path = Path(run_dir) / "intermediate" / "match_diagnostics.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -188,13 +219,26 @@ def save_match_diagnostics(
     )
 
     s = diag["summary"]
+    wcd = diag["weak_context_diagnostics"]
     logger.info(
         f"匹配诊断: 共{s['total_pairs']}对 | "
         f"匹配={s['matched_count']} 新增={s['extra_in_right_count']} "
         f"缺失={s['missing_in_right_count']} 低置信={s['low_confidence_count']}"
     )
-    if resolution_examples:
-        logger.info(f"重复候选重解析: {len(resolution_examples)} 处")
+    if real_resolution:
+        logger.info(f"重复候选重解析: {len(real_resolution)} 处")
+    wcd = diag["weak_context_diagnostics"]
+    if wcd["candidate_weak_context_downgraded_count"] or wcd["candidate_weak_context_boosted_count"]:
+        logger.info(
+            f"弱编号上下文约束(候选对级): 降分={wcd['candidate_weak_context_downgraded_count']} "
+            f"升分={wcd['candidate_weak_context_boosted_count']} "
+            f"拒绝={wcd['rejected_count']}"
+        )
+        logger.info(
+            f"弱编号上下文约束(最终匹配对): 升分={wcd['final_pair_boosted_count']} "
+            f"降分={wcd['final_pair_downgraded_count']} "
+            f"role_mismatch={wcd['final_pair_role_mismatch_count']}"
+        )
     top_types = list(diag["match_type_distribution"].items())[:5]
     logger.info(f"match_type 分布(前5): {top_types}")
     logger.info(f"match_diagnostics.json 已保存: {out_path}")

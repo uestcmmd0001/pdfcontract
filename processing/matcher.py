@@ -1,9 +1,10 @@
 from __future__ import annotations
 """块级匹配 — 将左侧条款块与右侧条款块配对。
 
-P1 增强：重复 clause_no 候选选择逻辑
-当同一侧存在多个相同 clause_no/title 时（如目录条目 + 实际内容），
-使用综合打分选出最合适的候选，避免目录条目错配。
+P1 增强：
+- 重复 clause_no 候选选择逻辑（目录条目防错配）
+- 弱编号上下文约束（P1A-3）
+- block_role 保护（appendix_toc vs appendix_body）
 """
 
 import logging
@@ -20,31 +21,128 @@ logger = logging.getLogger("pdf_compare")
 _MATCH_THRESHOLD = 0.65
 _HIGH_CONFIDENCE_THRESHOLD = 0.85
 
-# 目录页关键词
 _TOC_KEYWORDS = ["目录", "附件目录", "contents", "index", "附件清单", "附件列表"]
-# 目录条目特征：文本极短且含页码数字
 _TOC_ENTRY_MAX_LEN = 50
+
+# 顶层分部编号，比较 clause_path 时忽略
+_TOP_LEVEL_PART_RE = re.compile(r'^第[一二三四五六七八九十百]+部分$')
+
+
+# ── 弱编号判断 ────────────────────────────────────────────────────────────────
+
+def _is_weak_no(clause_no: str) -> bool:
+    """
+    判断是否是弱编号（在合同不同章节高频重复，不能单独作为强锚点）。
+
+    弱编号：
+    - 纯小整数：1~9
+    - 中文小节：一、二、三...十
+    - 括号编号：(1)、(2)、（1）、（2）等
+    """
+    no = (clause_no or "").strip()
+    if not no:
+        return False
+    # 括号编号
+    if re.match(r'^[（(]\d{1,2}[）)]$', no):
+        return True
+    # 纯小整数 1~9
+    if re.match(r'^\d+$', no) and int(no) < 10:
+        return True
+    # 中文小节（一~十）
+    if re.match(r'^[一二三四五六七八九十]+$', no):
+        return True
+    return False
+
+
+# ── 上下文评分 ────────────────────────────────────────────────────────────────
+
+def _effective_path(path: list[str]) -> list[str]:
+    """去掉顶层分部（第X部分），只保留有效的章节+条款路径。"""
+    return [s for s in path if not _TOP_LEVEL_PART_RE.match(s)]
+
+
+def _context_score(lc: ClauseBlock, rc: ClauseBlock) -> float:
+    """
+    计算两侧条款的上下文相似度，范围 0~1。
+
+    策略：
+    1. 取两侧 clause_path 去掉顶层分部后的有效路径
+    2. 比较最后 N 个父级节点的重叠程度
+    3. 路径越相似，分数越高
+
+    用于弱编号匹配时的上下文约束。
+    """
+    l_path = _effective_path(getattr(lc, 'clause_path', []) or [])
+    r_path = _effective_path(getattr(rc, 'clause_path', []) or [])
+
+    # 去掉末尾的自身编号（只比较父级上下文）
+    l_ctx = l_path[:-1] if l_path else []
+    r_ctx = r_path[:-1] if r_path else []
+
+    if not l_ctx and not r_ctx:
+        return 0.5  # 都没有上下文，中性分
+
+    if not l_ctx or not r_ctx:
+        return 0.3  # 一侧没有上下文，低分
+
+    # 取最后 3 个父级节点比较
+    l_tail = l_ctx[-3:]
+    r_tail = r_ctx[-3:]
+
+    # 计算重叠：两个列表的公共元素数 / 最大长度
+    l_set = set(l_tail)
+    r_set = set(r_tail)
+    overlap = len(l_set & r_set)
+    max_len = max(len(l_tail), len(r_tail))
+
+    if max_len == 0:
+        return 0.5
+
+    # 基础重叠分
+    overlap_ratio = overlap / max_len
+
+    # 额外奖励：最近的父级（最后一个）完全一致
+    if l_tail and r_tail and l_tail[-1] == r_tail[-1]:
+        overlap_ratio = min(1.0, overlap_ratio + 0.2)
+
+    return round(overlap_ratio, 4)
+
+
+# ── block_role 保护 ───────────────────────────────────────────────────────────
+
+def _role_penalty(lc: ClauseBlock, rc: ClauseBlock) -> tuple[float, Optional[str]]:
+    """
+    根据 block_role 计算惩罚分和原因。
+
+    返回 (penalty, reason)：
+    - appendix_toc vs appendix_body：惩罚 0.15，标记 possible_toc_body_mismatch
+    - body_clause vs appendix_body：轻微惩罚 0.05
+    - 其他：无惩罚
+    """
+    l_role = getattr(lc, 'block_role', None) or "unknown"
+    r_role = getattr(rc, 'block_role', None) or "unknown"
+
+    if {l_role, r_role} == {"appendix_toc", "appendix_body"}:
+        return 0.15, "possible_toc_body_mismatch"
+
+    if "body_clause" in {l_role, r_role} and "appendix_body" in {l_role, r_role}:
+        return 0.05, "body_appendix_mismatch"
+
+    return 0.0, None
 
 
 def _is_toc_like(clause: ClauseBlock) -> bool:
-    """
-    判断条款是否疑似目录条目。
-    目录条目特征：文本极短（只有标题+页码），不含实质正文。
-    """
     text = (clause.text or "").strip()
     if len(text) > _TOC_ENTRY_MAX_LEN:
         return False
-    # 文本极短且以条款编号开头，后面只有数字（页码）
     if re.match(r'^[\w\-\.]+\s*[\d\s]*$', text):
         return True
-    # 文本只有标题，没有任何句子结构
     if "。" not in text and "，" not in text and len(text) < 30:
         return True
     return False
 
 
 def _is_ocr_source(clause: ClauseBlock) -> bool:
-    """判断条款是否来自 OCR（扫描件）。"""
     if not clause.source_blocks:
         return False
     bid = clause.source_blocks[0]
@@ -52,11 +150,6 @@ def _is_ocr_source(clause: ClauseBlock) -> bool:
 
 
 def _page_proximity_score(lc: ClauseBlock, rc: ClauseBlock) -> float:
-    """
-    页码接近度评分 0~1。
-    两侧页码越接近，分数越高。
-    用于在重复标题候选中优先选择页码相近的条款。
-    """
     l_page = lc.page_start or 0
     r_page = rc.page_start or 0
     diff = abs(l_page - r_page)
@@ -74,38 +167,29 @@ def _page_proximity_score(lc: ClauseBlock, rc: ClauseBlock) -> float:
 
 
 def _length_score(lc: ClauseBlock, rc: ClauseBlock) -> float:
-    """
-    文本长度合理性评分。
-    两侧文本长度越接近，分数越高。
-    极短文本（疑似目录条目或签章遮挡）会降低分数。
-    注意：不能简单"长优先"，因为签章遮挡也会导致 OCR 文本短。
-    """
     l_len = len((lc.text or "").strip())
     r_len = len((rc.text or "").strip())
-
     if l_len == 0 or r_len == 0:
         return 0.1
-
-    # 长度比例：越接近 1.0 越好
     ratio = min(l_len, r_len) / max(l_len, r_len)
-
-    # 如果一侧极短（< 30字），可能是目录条目或签章遮挡，轻微降分
     if min(l_len, r_len) < 30:
         ratio *= 0.8
-
     return round(ratio, 4)
 
+
+# ── 综合评分 ──────────────────────────────────────────────────────────────────
 
 def _score_pair_detailed(
     lc: ClauseBlock,
     rc: ClauseBlock,
+    context_stats: Optional[dict] = None,
 ) -> tuple[float, str, dict]:
     """
     综合评分，返回 (score, match_type, score_breakdown)。
-    score_breakdown 用于诊断输出。
 
-    特殊规则：当一侧文本极短（疑似签章遮挡）但标题高度相似时，
-    强制给出较高分数并配对，避免因签章遮挡导致漏配。
+    P1A-3 新增：
+    - 弱编号上下文约束（context_score）
+    - block_role 保护（role_penalty）
     """
     l_no = (lc.clause_no or "").strip()
     r_no = (rc.clause_no or "").strip()
@@ -124,14 +208,15 @@ def _score_pair_detailed(
     elif _is_toc_like(rc):
         toc_penalty = 0.20
 
+    # block_role 保护
+    role_pen, role_reason = _role_penalty(lc, rc)
+
     # OCR 置信度加权
     l_conf = lc.confidence if lc.confidence is not None else 0.8
     r_conf = rc.confidence if rc.confidence is not None else 0.8
     conf_weight = (l_conf + r_conf) / 2.0
 
-    # ── 텍스트 극단적으로 짧은 경우 강제 매칭 ──────────────────────
-    # 一侧文本极短（< 30字）但标题/编号高度相似时，
-    # 强制给出 0.72 的基础分，确保能配对，不因文本相似度低而漏配。
+    # 签章遮挡强制配对
     l_len = len((lc.text or "").strip())
     r_len = len((rc.text or "").strip())
     one_side_very_short = (l_len < 30 or r_len < 30)
@@ -142,19 +227,20 @@ def _score_pair_detailed(
 
     if one_side_very_short and title_or_no_match and not _is_toc_like(lc) and not _is_toc_like(rc):
         forced_score = max(0.72, title_score * 0.8)
+        forced_score = max(0.0, forced_score - role_pen)
         breakdown = {
             "title_score": round(title_score, 4),
             "text_similarity": round(text_score, 4),
             "page_proximity_score": round(page_prox, 4),
             "length_score": round(length_sc, 4),
             "toc_penalty": 0.0,
+            "role_penalty": round(role_pen, 4),
             "conf_weight": round(conf_weight, 4),
             "base_score": round(forced_score, 4),
             "final_score": round(forced_score, 4),
             "forced_by": "one_side_very_short",
         }
         return forced_score, "title", breakdown
-    # ─────────────────────────────────────────────────────────────
 
     # 基础分计算
     if title_score >= 0.90:
@@ -170,7 +256,34 @@ def _score_pair_detailed(
         base_score = max(title_score * 0.4 + text_score * 0.6, text_score)
         match_type = "text"
 
-    final_score = base_score * conf_weight - toc_penalty
+    # ── P1A-3：弱编号上下文约束 ──────────────────────────────────────
+    ctx_score = None
+    ctx_adjustment = 0.0
+    ctx_reason = None
+
+    both_weak = _is_weak_no(l_no) and _is_weak_no(r_no)
+    either_weak = _is_weak_no(l_no) or _is_weak_no(r_no)
+
+    if either_weak:
+        ctx_score = _context_score(lc, rc)
+
+        if ctx_score >= 0.8:
+            ctx_adjustment = +0.05
+            ctx_reason = "weak_context_boosted"
+            if context_stats is not None:
+                context_stats["candidate_boosted"] = context_stats.get("candidate_boosted", 0) + 1
+        elif ctx_score >= 0.5:
+            ctx_reason = "weak_context_ok"
+            if context_stats is not None:
+                context_stats["candidate_checked"] = context_stats.get("candidate_checked", 0) + 1
+        else:
+            ctx_adjustment = -0.15
+            ctx_reason = "weak_context_downgraded"
+            if context_stats is not None:
+                context_stats["candidate_downgraded"] = context_stats.get("candidate_downgraded", 0) + 1
+    # ─────────────────────────────────────────────────────────────────
+
+    final_score = base_score * conf_weight - toc_penalty - role_pen + ctx_adjustment
     final_score = max(0.0, min(1.0, final_score))
 
     breakdown = {
@@ -179,17 +292,22 @@ def _score_pair_detailed(
         "page_proximity_score": round(page_prox, 4),
         "length_score": round(length_sc, 4),
         "toc_penalty": round(toc_penalty, 4),
+        "role_penalty": round(role_pen, 4),
+        "role_reason": role_reason,
         "conf_weight": round(conf_weight, 4),
         "base_score": round(base_score, 4),
+        "context_score": round(ctx_score, 4) if ctx_score is not None else None,
+        "context_adjustment": round(ctx_adjustment, 4),
+        "context_reason": ctx_reason,
         "final_score": round(final_score, 4),
     }
 
     return final_score, match_type, breakdown
 
 
-def _score_pair(lc: ClauseBlock, rc: ClauseBlock) -> tuple[float, str]:
-    """简化接口，只返回 score 和 match_type。"""
-    score, mtype, _ = _score_pair_detailed(lc, rc)
+def _score_pair(lc: ClauseBlock, rc: ClauseBlock,
+                context_stats: Optional[dict] = None) -> tuple[float, str]:
+    score, mtype, _ = _score_pair_detailed(lc, rc, context_stats)
     return score, mtype
 
 
@@ -213,17 +331,29 @@ def match_clause_blocks(
     alignment_hints: dict | None = None,
 ) -> tuple[list[MatchedPair], list[dict]]:
     """
-    匹配左右两侧条款块，返回 (MatchedPair列表, 重复候选解析记录)。
-
-    重复候选解析记录用于 match_diagnostics.json 的
-    duplicate_clause_resolution_examples 字段。
+    匹配左右两侧条款块，返回 (MatchedPair列表, 重复候选解析记录+上下文诊断)。
     """
     pairs: list[MatchedPair] = []
     pair_counter = 0
     matched_right_ids: set[str] = set()
     resolution_examples: list[dict] = []
 
-    # 预建左侧 clause_no -> [ClauseBlock] 索引，用于检测重复
+    # 上下文约束诊断计数器
+    context_stats: dict = {
+        "candidate_checked": 0,       # 候选对级别：弱编号被检查次数
+        "candidate_boosted": 0,        # 候选对级别：升分次数
+        "candidate_downgraded": 0,     # 候选对级别：降分次数
+        "candidate_role_mismatch": 0,  # 候选对级别：role 不匹配次数
+        # final-pair 级别（最终选中的匹配对）
+        "final_boosted": 0,
+        "final_downgraded": 0,
+        "final_role_mismatch": 0,
+        "rejected": 0,                 # 因降分低于阈值被拒绝的左侧条款数
+        "examples": [],                # final-pair 级别的调整示例
+        "rejected_examples": [],       # 被拒绝的候选详情
+        "role_mismatch_examples": [],  # role 不匹配的最终匹配对示例
+    }
+
     left_no_index: dict[str, list[ClauseBlock]] = {}
     for lc in left_clauses:
         no = (lc.clause_no or "").strip()
@@ -240,21 +370,76 @@ def match_clause_blocks(
         best_rc: ClauseBlock | None = None
         best_score = 0.0
         best_type = "text"
+        best_breakdown: dict = {}
 
         for rc in right_clauses:
             if rc.clause_id in matched_right_ids:
                 continue
-            score, mtype = _score_pair(lc, rc)
+            score, mtype, breakdown = _score_pair_detailed(lc, rc, context_stats)
+
+            # 统计 role_mismatch（候选对级别）
+            if breakdown.get("role_reason"):
+                context_stats["candidate_role_mismatch"] = context_stats.get("candidate_role_mismatch", 0) + 1
+
             if score > best_score:
                 best_score = score
                 best_rc = rc
                 best_type = mtype
+                best_breakdown = breakdown
+
+        # ── final-pair 级别诊断 ──────────────────────────────────────
+        if best_rc:
+            lc_no = (lc.clause_no or "").strip()
+            rc_no = (best_rc.clause_no or "").strip()
+            ctx_reason = best_breakdown.get("context_reason")
+            role_reason = best_breakdown.get("role_reason")
+
+            # final-pair 弱编号调整示例（最多20条）
+            if ctx_reason and (ctx_reason != "weak_context_ok") and len(context_stats["examples"]) < 20:
+                if _is_weak_no(lc_no) or _is_weak_no(rc_no):
+                    context_stats["examples"].append({
+                        "left_clause_id": lc.clause_id,
+                        "right_clause_id": best_rc.clause_id,
+                        "left_page": lc.page_start,
+                        "right_page": best_rc.page_start,
+                        "left_clause_no": lc_no,
+                        "right_clause_no": rc_no,
+                        "left_clause_path": getattr(lc, 'clause_path', []),
+                        "right_clause_path": getattr(best_rc, 'clause_path', []),
+                        "context_score": best_breakdown.get("context_score"),
+                        "old_base_score": best_breakdown.get("base_score"),
+                        "new_final_score": best_breakdown.get("final_score"),
+                        "reason": ctx_reason,
+                        "left_text_preview": (lc.text or "")[:80],
+                        "right_text_preview": (best_rc.text or "")[:80],
+                    })
+
+            # final-pair role_mismatch 示例（最多20条）
+            if role_reason and len(context_stats["role_mismatch_examples"]) < 20:
+                context_stats["role_mismatch_examples"].append({
+                    "left_clause_id": lc.clause_id,
+                    "right_clause_id": best_rc.clause_id,
+                    "left_page": lc.page_start,
+                    "right_page": best_rc.page_start,
+                    "left_clause_no": lc_no,
+                    "right_clause_no": rc_no,
+                    "left_block_role": getattr(lc, 'block_role', None),
+                    "right_block_role": getattr(best_rc, 'block_role', None),
+                    "role_reason": role_reason,
+                    "old_base_score": best_breakdown.get("base_score"),
+                    "new_final_score": best_breakdown.get("final_score"),
+                    "left_text_preview": (lc.text or "")[:80],
+                    "right_text_preview": (best_rc.text or "")[:80],
+                })
 
         if best_rc is not None and best_score >= match_threshold:
             matched_right_ids.add(best_rc.clause_id)
             need_review = best_score < high_confidence_threshold
             if best_score < match_threshold + 0.1:
                 best_type = "low_confidence"
+                need_review = True
+            # role_mismatch 强制 need_human_review
+            if best_breakdown.get("role_reason") == "possible_toc_body_mismatch":
                 need_review = True
             match_conf = _score_to_confidence(best_score)
             pairs.append(MatchedPair(
@@ -267,6 +452,29 @@ def match_clause_blocks(
                 need_human_review=need_review,
             ))
         else:
+            if best_rc is not None and best_score < match_threshold:
+                lc_no = (lc.clause_no or "").strip()
+                rc_no = (best_rc.clause_no or "").strip()
+                if _is_weak_no(lc_no) and best_breakdown.get("context_reason") == "weak_context_downgraded":
+                    context_stats["rejected"] = context_stats.get("rejected", 0) + 1
+                    # 记录 rejected 详情
+                    if len(context_stats["rejected_examples"]) < 20:
+                        context_stats["rejected_examples"].append({
+                            "left_clause_id": lc.clause_id,
+                            "right_clause_id": best_rc.clause_id,
+                            "left_page": lc.page_start,
+                            "right_page": best_rc.page_start,
+                            "left_clause_no": lc_no,
+                            "right_clause_no": rc_no,
+                            "left_clause_path": getattr(lc, 'clause_path', []),
+                            "right_clause_path": getattr(best_rc, 'clause_path', []),
+                            "context_score": best_breakdown.get("context_score"),
+                            "old_base_score": best_breakdown.get("base_score"),
+                            "new_final_score": best_breakdown.get("final_score"),
+                            "left_text_preview": (lc.text or "")[:80],
+                            "right_text_preview": (best_rc.text or "")[:80],
+                            "reason": "rejected_by_weak_context_downgrade",
+                        })
             pairs.append(MatchedPair(
                 pair_id=_next_id(),
                 left_clause_id=lc.clause_id,
@@ -277,7 +485,6 @@ def match_clause_blocks(
                 need_human_review=True,
             ))
 
-    # 右侧多出的条款
     for rc in right_clauses:
         if rc.clause_id not in matched_right_ids:
             pairs.append(MatchedPair(
@@ -290,22 +497,26 @@ def match_clause_blocks(
                 need_human_review=True,
             ))
 
-    # 第二轮：重复 clause_no 候选重新选择
-    # 对于已匹配的 pair，检查左侧是否有重复 clause_no 候选，
-    # 如果当前选中的是目录条目而存在更好的候选，重新选择。
+    # 第二轮：重复候选重解析
     pairs, resolution_examples = _resolve_duplicate_candidates(
         pairs, left_clauses, right_clauses, left_no_index,
         match_threshold, high_confidence_threshold,
     )
+
+    # 把上下文诊断合并进 resolution_examples（供 match_diagnostics 使用）
+    combined_diag = resolution_examples + [{"__context_stats__": context_stats}]
 
     logger.info(
         f"块级匹配完成: {len(pairs)} 对，"
         f"匹配={sum(1 for p in pairs if p.match_type not in ('missing_in_right','extra_in_right'))}，"
         f"缺失={sum(1 for p in pairs if p.match_type=='missing_in_right')}，"
         f"新增={sum(1 for p in pairs if p.match_type=='extra_in_right')}，"
-        f"重复候选重解析={len(resolution_examples)}"
+        f"重复候选重解析={len(resolution_examples)}，"
+        f"弱编号上下文降分={context_stats.get('downgraded',0)} "
+        f"升分={context_stats.get('boosted',0)} "
+        f"拒绝={context_stats.get('rejected',0)}"
     )
-    return pairs, resolution_examples
+    return pairs, combined_diag
 
 
 def _resolve_duplicate_candidates(
@@ -316,29 +527,17 @@ def _resolve_duplicate_candidates(
     match_threshold: float,
     high_confidence_threshold: float,
 ) -> tuple[list[MatchedPair], list[dict]]:
-    """
-    对存在重复 clause_no 的匹配对，重新评估是否选错了候选。
-
-    策略：
-    1. 找出左侧有重复 clause_no 的匹配对
-    2. 对每个 right_clause，在所有同 clause_no 的左侧候选中用综合打分重新选择
-    3. 综合打分加入页码接近度和目录惩罚
-    4. 如果重新选择结果不同，更新 pair 并记录到 resolution_examples
-    """
+    """对存在重复 clause_no 的匹配对，重新评估是否选错了候选。"""
     left_map = {c.clause_id: c for c in left_clauses}
     right_map = {c.clause_id: c for c in right_clauses}
 
-    # 找出左侧有重复 clause_no 的编号
     duplicate_nos = {no for no, lst in left_no_index.items() if len(lst) > 1}
     if not duplicate_nos:
         return pairs, []
 
     resolution_examples: list[dict] = []
-
-    # 建立 pair_id -> pair 的可变映射
     pair_map = {p.pair_id: p for p in pairs}
 
-    # 对每个已匹配的 pair，检查左侧是否是重复 clause_no 中的一个
     for pair in list(pairs):
         if pair.match_type in ("extra_in_right", "missing_in_right"):
             continue
@@ -352,19 +551,15 @@ def _resolve_duplicate_candidates(
         if l_no not in duplicate_nos:
             continue
 
-        # 找出所有同 clause_no 的左侧候选
         candidates = left_no_index[l_no]
         if len(candidates) <= 1:
             continue
 
-        # 对每个候选打综合分（加入页码接近度）
         scored: list[tuple[float, ClauseBlock, dict]] = []
         for cand in candidates:
             base_score, mtype, breakdown = _score_pair_detailed(cand, rc)
-            # 页码接近度作为额外加成（权重 0.15）
             page_bonus = _page_proximity_score(cand, rc) * 0.15
-            combined = base_score + page_bonus
-            combined = min(1.0, combined)
+            combined = min(1.0, base_score + page_bonus)
             breakdown["page_bonus"] = round(page_bonus, 4)
             breakdown["combined_with_page"] = round(combined, 4)
             scored.append((combined, cand, breakdown))
@@ -372,22 +567,18 @@ def _resolve_duplicate_candidates(
         scored.sort(key=lambda x: -x[0])
         best_score, best_cand, best_breakdown = scored[0]
 
-        # 如果最佳候选不是当前选中的，且分数差距超过阈值，重新选择
         if best_cand.clause_id != lc.clause_id and best_score > 0:
             current_score, _, current_breakdown = _score_pair_detailed(lc, rc)
             current_breakdown["page_bonus"] = round(_page_proximity_score(lc, rc) * 0.15, 4)
             current_combined = current_score + current_breakdown["page_bonus"]
             current_breakdown["combined_with_page"] = round(current_combined, 4)
 
-            # 只有当新候选明显更好时才替换（差距 > 0.05）
             if best_score - current_combined > 0.05:
                 logger.info(
                     f"重复候选重解析: {l_no} | "
                     f"原选 {lc.clause_id}(p{lc.page_start}) score={current_combined:.3f} "
                     f"-> 新选 {best_cand.clause_id}(p{best_cand.page_start}) score={best_score:.3f}"
                 )
-
-                # 记录诊断
                 resolution_examples.append({
                     "target_clause_id": rc.clause_id,
                     "target_clause_no": rc.clause_no,
@@ -400,13 +591,8 @@ def _resolve_duplicate_candidates(
                     "rejected_page": lc.page_start,
                     "rejected_is_toc_like": _is_toc_like(lc),
                     "rejected_score_breakdown": current_breakdown,
-                    "reason": (
-                        "目录条目惩罚+页码接近度" if _is_toc_like(lc)
-                        else "页码接近度更优"
-                    ),
+                    "reason": "目录条目惩罚+页码接近度" if _is_toc_like(lc) else "页码接近度更优",
                 })
-
-                # 更新 pair：将当前 pair 的 left_clause_id 改为新候选
                 new_match_conf = _score_to_confidence(best_score)
                 pair_map[pair.pair_id] = MatchedPair(
                     pair_id=pair.pair_id,
@@ -418,17 +604,18 @@ def _resolve_duplicate_candidates(
                     need_human_review=best_score < high_confidence_threshold,
                 )
 
-                # 原来的左侧候选（目录条目）变为 missing_in_right
-                # 找到原来 lc 对应的 pair（如果有），改为 missing
-                for other_pair in pairs:
-                    if (other_pair.left_clause_id == lc.clause_id
-                            and other_pair.pair_id != pair.pair_id):
-                        # 已经有其他 pair 用了这个 lc，不需要处理
-                        break
-                else:
-                    # lc 没有其他 pair，它现在变成 missing_in_right
-                    # 但不新增 pair，只记录诊断，避免重复计数
-                    pass
-
     updated_pairs = [pair_map.get(p.pair_id, p) for p in pairs]
     return updated_pairs, resolution_examples
+
+
+logger = logging.getLogger("pdf_compare")
+
+_MATCH_THRESHOLD = 0.65
+_HIGH_CONFIDENCE_THRESHOLD = 0.85
+
+# 目录页关键词
+_TOC_KEYWORDS = ["目录", "附件目录", "contents", "index", "附件清单", "附件列表"]
+# 目录条目特征：文本极短且含页码数字
+_TOC_ENTRY_MAX_LEN = 50
+
+
