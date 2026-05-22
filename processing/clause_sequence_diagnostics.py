@@ -278,10 +278,21 @@ def save_clause_reconstruction_diagnostics(
     right_clauses: list[ClauseBlock],
     left_ocr_diag: Optional[dict] = None,
     right_ocr_diag: Optional[dict] = None,
+    left_absorbed: Optional[list[dict]] = None,
+    right_absorbed: Optional[list[dict]] = None,
 ) -> Path:
     diag = build_clause_reconstruction_diagnostics(
         left_clauses, right_clauses, left_ocr_diag, right_ocr_diag
     )
+
+    # 续段吸收诊断
+    diag["continuation_absorption"] = {
+        "left_absorbed_count": len(left_absorbed or []),
+        "right_absorbed_count": len(right_absorbed or []),
+        "left_absorbed_examples": (left_absorbed or [])[:10],
+        "right_absorbed_examples": (right_absorbed or [])[:10],
+    }
+
     out_path = Path(run_dir) / "intermediate" / "clause_reconstruction_diagnostics.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(diag, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -114,6 +114,13 @@ def main():
     left_clauses.sort(key=lambda c: (c.page_start, c.clause_id))
     right_clauses.sort(key=lambda c: (c.page_start, c.clause_id))
 
+    # ── 步骤 4.2：无编号续段吸收 ─────────────────────────────────
+    from pmod.processing.continuation_absorber import absorb_continuations
+    left_clauses, _left_absorbed = absorb_continuations(left_clauses)
+    right_clauses, _right_absorbed = absorb_continuations(right_clauses)
+    if _left_absorbed or _right_absorbed:
+        logger.info(f"续段吸收: 左侧={len(_left_absorbed)} 右侧={len(_right_absorbed)}")
+
     logger.info(f"左侧: {len(left_clauses)} 个条款块，右侧: {len(right_clauses)} 个条款块")
     save_intermediate(run_dir, "left_clauses.json", left_clauses)
     save_intermediate(run_dir, "right_clauses.json", right_clauses)
@@ -127,6 +134,8 @@ def main():
         save_clause_reconstruction_diagnostics(
             run_dir, left_clauses, right_clauses,
             _left_ocr_diag, _right_ocr_diag,
+            left_absorbed=_left_absorbed,
+            right_absorbed=_right_absorbed,
         )
 
     # ── 步骤 5：块级匹配 ──────────────────────────────────────────
@@ -310,6 +319,12 @@ def _merge_results(
         # 1. 差异类型为实质变化/缺失/新增
         # 2. 一侧文本极短（疑似目录条目或签章遮挡）
         # 3. 同侧存在重复 clause_no（非弱编号）
+        #
+        # 保护条件：以下情况不触发兜底，保留 LLM 原始判断：
+        # - 匹配置信度和提取置信度都很高（>=0.85）
+        # - 左右页码相同或相差<=1
+        # - 左右 clause_no 相同
+        # - 两侧 block_role 都不是 appendix_toc/appendix_body 混配
         if final_diff_type in ("实质变化", "缺失", "新增"):
             from pmod.utils.text_utils import is_weak_clause_no
 
@@ -331,7 +346,29 @@ def _merge_results(
             left_short = len((left_text or "").strip()) < 60
             right_short = len((right_text or "").strip()) < 60
 
-            if (lc_dup or rc_dup) and (left_short or right_short):
+            # 保护条件：高置信 + 同页 + 同编号 → 不触发兜底
+            def _is_protected_from_toc_fallback() -> bool:
+                # 匹配和提取置信度都高
+                if extraction_conf < 0.85 or (match_conf is not None and match_conf < 0.85):
+                    return False
+                # 页码相同或相差<=1
+                l_page = lc.page_start if lc else 0
+                r_page = rc.page_start if rc else 0
+                if abs(l_page - r_page) > 1:
+                    return False
+                # clause_no 相同
+                l_no = (lc.clause_no or "").strip() if lc else ""
+                r_no = (rc.clause_no or "").strip() if rc else ""
+                if l_no != r_no:
+                    return False
+                # block_role 不是 appendix_toc/appendix_body 混配
+                l_role = getattr(lc, 'block_role', None) or ""
+                r_role = getattr(rc, 'block_role', None) or ""
+                if {l_role, r_role} == {"appendix_toc", "appendix_body"}:
+                    return False
+                return True
+
+            if (lc_dup or rc_dup) and (left_short or right_short) and not _is_protected_from_toc_fallback():
                 final_diff_type = "疑似目录错配/签章遮挡导致OCR不完整"
                 final_severity = "medium" if final_severity == "high" else final_severity
                 final_summary = (
