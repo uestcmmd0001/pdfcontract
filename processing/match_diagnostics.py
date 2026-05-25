@@ -177,16 +177,25 @@ def save_match_diagnostics(
     """生成并保存 match_diagnostics.json，返回文件路径。"""
     diag = build_match_diagnostics(pairs, left_map, right_map)
 
-    # 分离上下文诊断和重复候选解析
+    # 分离上下文诊断、父子归并诊断和重复候选解析
     ctx_stats = {}
+    merge_stats = {}
     real_resolution = []
     for item in (resolution_examples or []):
         if "__context_stats__" in item:
             ctx_stats = item["__context_stats__"]
+        elif "__merge_stats__" in item:
+            merge_stats = item["__merge_stats__"]
         else:
             real_resolution.append(item)
 
     diag["duplicate_clause_resolution_examples"] = real_resolution
+
+    # 父子粒度归并诊断
+    diag["parent_children_merge"] = {
+        "parent_children_merged_count": merge_stats.get("merged_count", 0),
+        "examples": merge_stats.get("examples", []),
+    }
 
     # P1A-3 弱编号上下文约束诊断
     diag["weak_context_diagnostics"] = {
@@ -227,6 +236,9 @@ def save_match_diagnostics(
     )
     if real_resolution:
         logger.info(f"重复候选重解析: {len(real_resolution)} 处")
+    pc = diag["parent_children_merge"]
+    if pc["parent_children_merged_count"]:
+        logger.info(f"父子粒度归并: {pc['parent_children_merged_count']} 组")
     wcd = diag["weak_context_diagnostics"]
     if wcd["candidate_weak_context_downgraded_count"] or wcd["candidate_weak_context_boosted_count"]:
         logger.info(

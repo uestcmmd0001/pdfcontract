@@ -280,6 +280,8 @@ def save_clause_reconstruction_diagnostics(
     right_ocr_diag: Optional[dict] = None,
     left_absorbed: Optional[list[dict]] = None,
     right_absorbed: Optional[list[dict]] = None,
+    left_attachment_merges: Optional[list[dict]] = None,
+    right_attachment_merges: Optional[list[dict]] = None,
 ) -> Path:
     diag = build_clause_reconstruction_diagnostics(
         left_clauses, right_clauses, left_ocr_diag, right_ocr_diag
@@ -291,6 +293,14 @@ def save_clause_reconstruction_diagnostics(
         "right_absorbed_count": len(right_absorbed or []),
         "left_absorbed_examples": (left_absorbed or [])[:10],
         "right_absorbed_examples": (right_absorbed or [])[:10],
+    }
+
+    # 附件跨页表格合并诊断
+    diag["attachment_table_merge"] = {
+        "left_merged_count": len(left_attachment_merges or []),
+        "right_merged_count": len(right_attachment_merges or []),
+        "left_examples": (left_attachment_merges or [])[:10],
+        "right_examples": (right_attachment_merges or [])[:10],
     }
 
     out_path = Path(run_dir) / "intermediate" / "clause_reconstruction_diagnostics.json"

@@ -23,6 +23,8 @@ _HIGH_CONFIDENCE_THRESHOLD = 0.85
 
 _TOC_KEYWORDS = ["目录", "附件目录", "contents", "index", "附件清单", "附件列表"]
 _TOC_ENTRY_MAX_LEN = 50
+_HIGH_TEXT_SIMILARITY = 0.90
+_NEAR_PAGE_THRESHOLD = 2
 
 # 顶层分部编号，比较 clause_path 时忽略
 _TOP_LEVEL_PART_RE = re.compile(r'^第[一二三四五六七八九十百]+部分$')
@@ -131,14 +133,37 @@ def _role_penalty(lc: ClauseBlock, rc: ClauseBlock) -> tuple[float, Optional[str
     return 0.0, None
 
 
+def _canonical_clause_no(clause_no: str) -> str:
+    """Normalize harmless numbering variants for matcher comparisons."""
+    no = (clause_no or "").strip()
+    return (
+        no.replace("（", "(")
+        .replace("）", ")")
+        .rstrip("、．. ")
+    )
+
+
+def _same_clause_no(l_no: str, r_no: str) -> bool:
+    return bool(l_no and r_no and _canonical_clause_no(l_no) == _canonical_clause_no(r_no))
+
+
 def _is_toc_like(clause: ClauseBlock) -> bool:
     text = (clause.text or "").strip()
+    title = (clause.title or "").strip()
     if len(text) > _TOC_ENTRY_MAX_LEN:
         return False
-    if re.match(r'^[\w\-\.]+\s*[\d\s]*$', text):
+
+    # Explicit table-of-contents headings are safe to treat as TOC-like.
+    if any(kw in text or kw in title for kw in _TOC_KEYWORDS):
         return True
-    if "。" not in text and "，" not in text and len(text) < 30:
+
+    # Real TOC entries usually contain dot leaders or a trailing page number.
+    if re.search(r'(?:\.{2,}|…{2,}|·{2,})\s*\d+\s*$', text):
         return True
+
+    if re.search(r'\s{2,}\d+\s*$', text) and not re.match(r'^\d+[\.、]', text):
+        return True
+
     return False
 
 
@@ -177,6 +202,14 @@ def _length_score(lc: ClauseBlock, rc: ClauseBlock) -> float:
     return round(ratio, 4)
 
 
+def _is_near_page(lc: ClauseBlock, rc: ClauseBlock, threshold: int = _NEAR_PAGE_THRESHOLD) -> bool:
+    l_page = lc.page_start or 0
+    r_page = rc.page_start or 0
+    if not l_page or not r_page:
+        return False
+    return abs(l_page - r_page) <= threshold
+
+
 # ── 综合评分 ──────────────────────────────────────────────────────────────────
 
 def _score_pair_detailed(
@@ -193,6 +226,7 @@ def _score_pair_detailed(
     """
     l_no = (lc.clause_no or "").strip()
     r_no = (rc.clause_no or "").strip()
+    same_no = _same_clause_no(l_no, r_no)
 
     title_score = similarity(lc.title or "", rc.title or "")
     l_text = (lc.text or "")[:300]
@@ -216,13 +250,36 @@ def _score_pair_detailed(
     r_conf = rc.confidence if rc.confidence is not None else 0.8
     conf_weight = (l_conf + r_conf) / 2.0
 
+    # If nearby clauses have the same number and near-identical visible text,
+    # treat them as a strong match. This prevents true counterparts from being
+    # pushed below threshold by weak titles, OCR confidence, or TOC heuristics.
+    if same_no and _is_near_page(lc, rc) and text_score >= _HIGH_TEXT_SIMILARITY and not role_reason:
+        forced_score = max(_HIGH_TEXT_SIMILARITY, text_score * 0.95)
+        breakdown = {
+            "title_score": round(title_score, 4),
+            "text_similarity": round(text_score, 4),
+            "page_proximity_score": round(page_prox, 4),
+            "length_score": round(length_sc, 4),
+            "toc_penalty": 0.0,
+            "role_penalty": 0.0,
+            "role_reason": None,
+            "conf_weight": round(conf_weight, 4),
+            "base_score": round(forced_score, 4),
+            "context_score": None,
+            "context_adjustment": 0.0,
+            "context_reason": None,
+            "final_score": round(forced_score, 4),
+            "forced_by": "same_no_near_page_high_text_similarity",
+        }
+        return forced_score, "clause_no", breakdown
+
     # 签章遮挡强制配对
     l_len = len((lc.text or "").strip())
     r_len = len((rc.text or "").strip())
     one_side_very_short = (l_len < 30 or r_len < 30)
     title_or_no_match = (
         title_score >= 0.85
-        or (l_no and r_no and l_no == r_no and not is_weak_clause_no(l_no))
+        or (same_no and not is_weak_clause_no(_canonical_clause_no(l_no)))
     )
 
     if one_side_very_short and title_or_no_match and not _is_toc_like(lc) and not _is_toc_like(rc):
@@ -246,8 +303,8 @@ def _score_pair_detailed(
     if title_score >= 0.90:
         base_score = title_score
         match_type = "title"
-    elif l_no and r_no and l_no == r_no:
-        if not is_weak_clause_no(l_no):
+    elif same_no:
+        if not is_weak_clause_no(_canonical_clause_no(l_no)):
             base_score = max(0.75, 0.4 * title_score + 0.5 * text_score + 0.2)
         else:
             base_score = 0.4 * title_score + 0.6 * text_score
@@ -503,18 +560,23 @@ def match_clause_blocks(
         match_threshold, high_confidence_threshold,
     )
 
+    # 第三轮：父子粒度归并
+    pairs, merge_stats = _merge_parent_children(
+        pairs, left_clauses, right_clauses, match_threshold,
+    )
+
     # 把上下文诊断合并进 resolution_examples（供 match_diagnostics 使用）
-    combined_diag = resolution_examples + [{"__context_stats__": context_stats}]
+    combined_diag = resolution_examples + [
+        {"__context_stats__": context_stats},
+        {"__merge_stats__": merge_stats},
+    ]
 
     logger.info(
         f"块级匹配完成: {len(pairs)} 对，"
         f"匹配={sum(1 for p in pairs if p.match_type not in ('missing_in_right','extra_in_right'))}，"
         f"缺失={sum(1 for p in pairs if p.match_type=='missing_in_right')}，"
         f"新增={sum(1 for p in pairs if p.match_type=='extra_in_right')}，"
-        f"重复候选重解析={len(resolution_examples)}，"
-        f"弱编号上下文降分={context_stats.get('downgraded',0)} "
-        f"升分={context_stats.get('boosted',0)} "
-        f"拒绝={context_stats.get('rejected',0)}"
+        f"父子归并={merge_stats.get('merged_count', 0)}"
     )
     return pairs, combined_diag
 
@@ -614,8 +676,208 @@ _MATCH_THRESHOLD = 0.65
 _HIGH_CONFIDENCE_THRESHOLD = 0.85
 
 # 目录页关键词
-_TOC_KEYWORDS = ["目录", "附件目录", "contents", "index", "附件清单", "附件列表"]
-# 目录条目特征：文本极短且含页码数字
-_TOC_ENTRY_MAX_LEN = 50
 
 
+def _merge_parent_children(
+    pairs: list[MatchedPair],
+    left_clauses: list[ClauseBlock],
+    right_clauses: list[ClauseBlock],
+    match_threshold: float,
+) -> tuple[list[MatchedPair], dict]:
+    """
+    第三轮：父子粒度归并。
+
+    处理两种情况：
+    A. left 是父条款（如 11），right 有多个子条款（11.1/11.2/11.3）→ 合并 right 子条款后与 left 匹配
+    B. right 是父条款（如 11），left 有多个子条款（11.1/11.2/11.3）→ 合并 left 子条款后与 right 匹配
+
+    只处理 block_role=body_clause 的条款，不处理 table/signature/appendix_body/appendix_toc。
+    """
+    left_map = {c.clause_id: c for c in left_clauses}
+    right_map = {c.clause_id: c for c in right_clauses}
+
+    # 建立 parent_no -> [ClauseBlock] 索引（两侧各一个）
+    def _build_parent_index(clauses: list[ClauseBlock]) -> dict[str, list[ClauseBlock]]:
+        idx: dict[str, list[ClauseBlock]] = {}
+        for c in clauses:
+            pno = (getattr(c, 'parent_no', None) or "").strip()
+            if pno:
+                idx.setdefault(pno, []).append(c)
+        return idx
+
+    left_parent_idx = _build_parent_index(left_clauses)
+    right_parent_idx = _build_parent_index(right_clauses)
+
+    # 找出当前 missing/extra 的 clause_id 集合
+    missing_left_ids = {p.left_clause_id for p in pairs if p.match_type == "missing_in_right" and p.left_clause_id}
+    extra_right_ids = {p.right_clause_id for p in pairs if p.match_type == "extra_in_right" and p.right_clause_id}
+
+    merge_stats = {"merged_count": 0, "examples": []}
+    pair_map = {p.pair_id: p for p in pairs}
+    absorbed_left_ids: set[str] = set()
+    absorbed_right_ids: set[str] = set()
+
+    def _is_body(clause: Optional[ClauseBlock]) -> bool:
+        if not clause:
+            return False
+        role = getattr(clause, 'block_role', None) or "unknown"
+        return role in ("body_clause", "unknown")
+
+    def _merge_clauses(clauses: list[ClauseBlock]) -> ClauseBlock:
+        """把多个子条款合并成一个临时候选。"""
+        clauses = sorted(clauses, key=lambda c: (c.page_start, c.clause_id))
+        merged_text = "\n".join(c.text or "" for c in clauses)
+        return ClauseBlock(
+            clause_id="__merged__",
+            source_file=clauses[0].source_file,
+            clause_no=clauses[0].clause_no,
+            title=clauses[0].title,
+            text=merged_text,
+            source_blocks=[bid for c in clauses for bid in c.source_blocks],
+            page_start=clauses[0].page_start,
+            page_end=clauses[-1].page_end,
+            bbox_list=[b for c in clauses for b in c.bbox_list],
+            anchor_type=clauses[0].anchor_type,
+            confidence=min(c.confidence or 0.8 for c in clauses),
+            parent_no=getattr(clauses[0], 'parent_no', None),
+            clause_path=getattr(clauses[0], 'clause_path', []),
+            block_role=clauses[0].block_role,
+        )
+
+    # ── 情况A：left missing，right 有子条款 ──────────────────────
+    for pair in list(pairs):
+        if pair.match_type != "missing_in_right" or not pair.left_clause_id:
+            continue
+        lc = left_map.get(pair.left_clause_id)
+        if not lc or not _is_body(lc):
+            continue
+        l_no = (lc.clause_no or "").strip()
+        if not l_no:
+            continue
+
+        # 找 right 中 parent_no == l_no 的子条款（且都是 extra_in_right）
+        children = [
+            c for c in right_parent_idx.get(l_no, [])
+            if c.clause_id in extra_right_ids
+            and c.clause_id not in absorbed_right_ids
+            and _is_body(c)
+        ]
+        if len(children) < 1:
+            continue
+
+        # 合并子条款，计算与 left 的相似度
+        merged_rc = _merge_clauses(children)
+        score, mtype, _ = _score_pair_detailed(lc, merged_rc)
+
+        # 特殊情况：左侧父条款只有标题（文本极短），子条款有正文
+        # 此时文本相似度很低，但编号关系明确，直接用编号关系判断
+        lc_text_len = len((lc.text or "").strip())
+        if score < match_threshold and lc_text_len < 50 and lc.clause_no:
+            all_children_match = all(
+                (getattr(c, 'parent_no', None) or "").strip() == l_no
+                for c in children
+            )
+            if all_children_match:
+                score = 0.70  # 编号关系明确，给保守固定分数
+
+        if score >= match_threshold:
+            # 生成一对多匹配
+            child_ids = [c.clause_id for c in children]
+            for cid in child_ids:
+                absorbed_right_ids.add(cid)
+
+            pair_map[pair.pair_id] = MatchedPair(
+                pair_id=pair.pair_id,
+                left_clause_id=lc.clause_id,
+                right_clause_id=children[0].clause_id,  # 主代表
+                match_type="parent_to_children",
+                match_score=round(score, 4),
+                match_confidence=_score_to_confidence(score),
+                need_human_review=score < 0.85,
+                right_extra_clause_ids=child_ids[1:] if len(child_ids) > 1 else None,
+            )
+            merge_stats["merged_count"] += 1
+            if len(merge_stats["examples"]) < 10:
+                merge_stats["examples"].append({
+                    "direction": "left_parent_to_right_children",
+                    "left_clause_id": lc.clause_id,
+                    "left_clause_no": l_no,
+                    "left_page": lc.page_start,
+                    "right_child_ids": child_ids,
+                    "right_child_nos": [c.clause_no for c in children],
+                    "score": round(score, 4),
+                    "left_text_preview": (lc.text or "")[:60],
+                    "merged_right_preview": (merged_rc.text or "")[:60],
+                })
+
+    # ── 情况B：right extra，left 有子条款 ──────────────────────
+    for pair in list(pairs):
+        if pair.match_type != "extra_in_right" or not pair.right_clause_id:
+            continue
+        rc = right_map.get(pair.right_clause_id)
+        if not rc or not _is_body(rc) or rc.clause_id in absorbed_right_ids:
+            continue
+        r_no = (rc.clause_no or "").strip()
+        if not r_no:
+            continue
+
+        # 找 left 中 parent_no == r_no 的子条款（且都是 missing_in_right）
+        children = [
+            c for c in left_parent_idx.get(r_no, [])
+            if c.clause_id in missing_left_ids
+            and c.clause_id not in absorbed_left_ids
+            and _is_body(c)
+        ]
+        if len(children) < 1:
+            continue
+
+        merged_lc = _merge_clauses(children)
+        score, mtype, _ = _score_pair_detailed(merged_lc, rc)
+
+        if score >= match_threshold:
+            child_ids = [c.clause_id for c in children]
+            for cid in child_ids:
+                absorbed_left_ids.add(cid)
+
+            # 找到 rc 对应的 extra pair，更新它
+            for p in pairs:
+                if p.right_clause_id == rc.clause_id and p.match_type == "extra_in_right":
+                    pair_map[p.pair_id] = MatchedPair(
+                        pair_id=p.pair_id,
+                        left_clause_id=children[0].clause_id,
+                        right_clause_id=rc.clause_id,
+                        match_type="children_to_parent",
+                        match_score=round(score, 4),
+                        match_confidence=_score_to_confidence(score),
+                        need_human_review=score < 0.85,
+                        left_extra_clause_ids=child_ids[1:] if len(child_ids) > 1 else None,
+                    )
+                    break
+
+            merge_stats["merged_count"] += 1
+            if len(merge_stats["examples"]) < 10:
+                merge_stats["examples"].append({
+                    "direction": "right_parent_to_left_children",
+                    "right_clause_id": rc.clause_id,
+                    "right_clause_no": r_no,
+                    "right_page": rc.page_start,
+                    "left_child_ids": child_ids,
+                    "left_child_nos": [c.clause_no for c in children],
+                    "score": round(score, 4),
+                    "right_text_preview": (rc.text or "")[:60],
+                    "merged_left_preview": (merged_lc.text or "")[:60],
+                })
+
+    # 重建 pairs：移除被吸收的 missing/extra
+    new_pairs = []
+    for p in pairs:
+        if p.match_type == "extra_in_right" and p.right_clause_id in absorbed_right_ids:
+            continue
+        if p.match_type == "missing_in_right" and p.left_clause_id in absorbed_left_ids:
+            continue
+        new_pairs.append(pair_map.get(p.pair_id, p))
+
+    if merge_stats["merged_count"]:
+        logger.info(f"父子粒度归并: {merge_stats['merged_count']} 组")
+
+    return new_pairs, merge_stats

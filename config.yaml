@@ -10,7 +10,7 @@ models:
     api_key_env: "QWEN_API_KEY"
 
 processing:
-  llm_max_pairs: 20
+  llm_max_pairs: 0   # 0 = 全量，正整数 = 只取前 N 对（按优先级排序）
   temperature: 0
   use_cache: true
 

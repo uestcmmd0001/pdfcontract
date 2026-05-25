@@ -121,6 +121,16 @@ def main():
     if _left_absorbed or _right_absorbed:
         logger.info(f"续段吸收: 左侧={len(_left_absorbed)} 右侧={len(_right_absorbed)}")
 
+    # ── 步骤 4.3：附件跨页表格合并 ───────────────────────────────
+    from pmod.processing.attachment_merger import merge_attachment_tables
+    left_clauses, _left_attachment_merges = merge_attachment_tables(left_clauses)
+    right_clauses, _right_attachment_merges = merge_attachment_tables(right_clauses)
+    if _left_attachment_merges or _right_attachment_merges:
+        logger.info(
+            f"附件表格合并: 左侧={len(_left_attachment_merges)} "
+            f"右侧={len(_right_attachment_merges)}"
+        )
+
     logger.info(f"左侧: {len(left_clauses)} 个条款块，右侧: {len(right_clauses)} 个条款块")
     save_intermediate(run_dir, "left_clauses.json", left_clauses)
     save_intermediate(run_dir, "right_clauses.json", right_clauses)
@@ -136,6 +146,8 @@ def main():
             _left_ocr_diag, _right_ocr_diag,
             left_absorbed=_left_absorbed,
             right_absorbed=_right_absorbed,
+            left_attachment_merges=_left_attachment_merges,
+            right_attachment_merges=_right_attachment_merges,
         )
 
     # ── 步骤 5：块级匹配 ──────────────────────────────────────────
@@ -512,4 +524,3 @@ def _parse_pdf(
 
 if __name__ == "__main__":
     main()
-
