@@ -325,6 +325,35 @@ def _merge_results(
         final_diff_type = llm.diff_type
         final_severity = llm.severity
         final_summary = llm.summary
+        result_layer = _classify_result_layer(
+            pair=pair,
+            lc=lc,
+            rc=rc,
+            diff_type=final_diff_type,
+            summary=final_summary,
+            match_conf=match_conf,
+            diff_conf=diff_conf,
+            need_review=need_review,
+        )
+        if result_layer == "parsing_issue":
+            final_severity = "low" if final_severity == "high" else final_severity
+            if pair.match_type == "extra_in_right":
+                final_diff_type = "解析异常/签署页信息"
+            elif pair.match_type == "missing_in_right":
+                final_diff_type = "解析异常/疑似未匹配"
+            if "解析异常或签署页信息，不作为确认合同差异" not in review_reasons:
+                review_reasons.append("解析异常或签署页信息，不作为确认合同差异")
+            need_review = True
+        elif result_layer == "review_item":
+            final_severity = "medium" if final_severity == "high" else final_severity
+            if is_presence_type:
+                if pair.match_type == "extra_in_right":
+                    final_diff_type = "未匹配新增项，需复核"
+                else:
+                    final_diff_type = "未匹配缺失项，需复核"
+            if "未进入确认差异清单，需人工复核原文或匹配关系" not in review_reasons:
+                review_reasons.append("未进入确认差异清单，需人工复核原文或匹配关系")
+            need_review = True
 
         # ── 目录错配兜底 ──────────────────────────────────────────
         # 当满足以下条件时，降级为"疑似目录错配/签章遮挡导致OCR不完整"：
@@ -392,6 +421,18 @@ def _merge_results(
                 if "扫描件疑似受签章" not in " ".join(review_reasons):
                     review_reasons.append("扫描件疑似受签章/公章遮挡，OCR文本不完整，建议核查原件")
                 need_review = True
+                result_layer = "review_item"
+
+        result_layer = _classify_result_layer(
+            pair=pair,
+            lc=lc,
+            rc=rc,
+            diff_type=final_diff_type,
+            summary=final_summary,
+            match_conf=match_conf,
+            diff_conf=diff_conf,
+            need_review=need_review,
+        )
 
         diff_results.append(DiffResult(
             diff_id=diff_id,
@@ -411,9 +452,69 @@ def _merge_results(
             confidence_level=conf_level,
             need_human_review=need_review,
             review_reasons=review_reasons,
+            result_layer=result_layer,
         ))
 
     return diff_results
+
+
+def _classify_result_layer(
+    pair,
+    lc,
+    rc,
+    diff_type: str,
+    summary: str,
+    match_conf,
+    diff_conf: float,
+    need_review: bool,
+) -> str:
+    """将输出分层：确认差异 / 复核项 / 解析异常。"""
+
+    def _text(clause) -> str:
+        return (clause.text or "") if clause else ""
+
+    def _is_ocr_failure(clause) -> bool:
+        text = _text(clause)
+        return "[OCR失败" in text or "OCR失败" in text or "空结果" in text
+
+    def _is_signature_page(clause) -> bool:
+        if not clause:
+            return False
+        text = _text(clause)
+        no = (clause.clause_no or "").strip()
+        role = getattr(clause, "block_role", None) or ""
+        signature_hits = sum(
+            1 for kw in (
+                "本页为签署页", "盖章", "签章", "法定代表人", "授权代表",
+                "纳税人识别号", "开户银行", "发包人：", "承包人：",
+            )
+            if kw in text
+        )
+        return not no and role in ("unknown", "signature", "") and signature_hits >= 2
+
+    if _is_ocr_failure(lc) or _is_ocr_failure(rc) or _is_signature_page(lc) or _is_signature_page(rc):
+        return "parsing_issue"
+
+    if pair.match_type in ("extra_in_right", "missing_in_right"):
+        return "review_item"
+
+    suspicious_markers = ("疑似", "OCR", "遮挡", "目录错配", "人工复核", "未匹配")
+    if any(marker in (diff_type or "") or marker in (summary or "") for marker in suspicious_markers):
+        return "review_item"
+
+    if match_conf is not None and match_conf < 0.85:
+        return "review_item"
+
+    if diff_conf < 0.80:
+        return "review_item"
+
+    if diff_type in ("实质变化", "新增", "缺失", "非实质差异"):
+        return "confirmed_diff"
+
+    if need_review:
+        return "review_item"
+
+    return "review_item"
 
 
 def _parse_pdf(

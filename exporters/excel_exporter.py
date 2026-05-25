@@ -25,7 +25,7 @@ _SEVERITY_COLORS = {
 }
 
 _HEADERS = [
-    "序号", "差异类型", "严重程度",
+    "序号", "结果分层", "差异类型", "严重程度",
     "左侧页码", "右侧页码",
     "左侧原文", "右侧原文",
     "差异说明",
@@ -45,8 +45,19 @@ def export_excel(run_dir: str | Path, diff_results: list[DiffResult]) -> Path:
 
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = "差异清单"
+    ws.title = "确认差异"
 
+    _write_sheet(ws, [d for d in diff_results if d.result_layer == "confirmed_diff"])
+    _write_sheet(wb.create_sheet("需人工复核"), [d for d in diff_results if d.result_layer == "review_item"])
+    _write_sheet(wb.create_sheet("解析异常"), [d for d in diff_results if d.result_layer == "parsing_issue"])
+    _write_sheet(wb.create_sheet("全部结果"), diff_results)
+
+    wb.save(str(output_path))
+    logger.info(f"Excel 导出完成: {output_path} ({len(diff_results)} 条结果)")
+    return output_path
+
+
+def _write_sheet(ws, diff_results: list[DiffResult]) -> None:
     # 表头
     header_font = Font(bold=True)
     for col, header in enumerate(_HEADERS, start=1):
@@ -66,6 +77,7 @@ def export_excel(run_dir: str | Path, diff_results: list[DiffResult]) -> Path:
 
         row_data = [
             row_idx - 1,
+            _layer_label(diff.result_layer),
             diff.diff_type,
             _severity_label(severity),
             left_pages_str,
@@ -90,15 +102,20 @@ def export_excel(run_dir: str | Path, diff_results: list[DiffResult]) -> Path:
             cell.alignment = Alignment(wrap_text=True, vertical="top")
 
     # 列宽
-    col_widths = [6, 16, 10, 10, 10, 50, 50, 40, 12, 16, 16, 12, 10, 12, 30, 20, 20]
+    col_widths = [6, 14, 16, 10, 10, 10, 50, 50, 40, 12, 16, 16, 12, 10, 12, 30, 20, 20]
     for col, width in enumerate(col_widths, start=1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(col)].width = width
 
     ws.freeze_panes = "A2"
-    wb.save(str(output_path))
-    logger.info(f"Excel 导出完成: {output_path} ({len(diff_results)} 条差异)")
-    return output_path
 
 
 def _severity_label(severity: str) -> str:
     return {"high": "高", "medium": "中", "low": "低", "none": "无"}.get(severity, severity)
+
+
+def _layer_label(layer: str) -> str:
+    return {
+        "confirmed_diff": "确认差异",
+        "review_item": "需人工复核",
+        "parsing_issue": "解析异常",
+    }.get(layer, layer or "需人工复核")

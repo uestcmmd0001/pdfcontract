@@ -565,10 +565,17 @@ def match_clause_blocks(
         pairs, left_clauses, right_clauses, match_threshold,
     )
 
+    # 第四轮：弱编号局部匹配
+    # 对仍然 missing 的弱编号条款，只在同一父路径下的 extra 条款里找匹配
+    pairs, weak_local_stats = _match_weak_locally(
+        pairs, left_clauses, right_clauses, match_threshold,
+    )
+
     # 把上下文诊断合并进 resolution_examples（供 match_diagnostics 使用）
     combined_diag = resolution_examples + [
         {"__context_stats__": context_stats},
         {"__merge_stats__": merge_stats},
+        {"__weak_local_stats__": weak_local_stats},
     ]
 
     logger.info(
@@ -576,7 +583,8 @@ def match_clause_blocks(
         f"匹配={sum(1 for p in pairs if p.match_type not in ('missing_in_right','extra_in_right'))}，"
         f"缺失={sum(1 for p in pairs if p.match_type=='missing_in_right')}，"
         f"新增={sum(1 for p in pairs if p.match_type=='extra_in_right')}，"
-        f"父子归并={merge_stats.get('merged_count', 0)}"
+        f"父子归并={merge_stats.get('merged_count', 0)}，"
+        f"弱编号局部匹配={weak_local_stats.get('matched_count', 0)}"
     )
     return pairs, combined_diag
 
@@ -881,3 +889,143 @@ def _merge_parent_children(
         logger.info(f"父子粒度归并: {merge_stats['merged_count']} 组")
 
     return new_pairs, merge_stats
+
+
+def _parent_path(clause: ClauseBlock) -> list[str]:
+    """
+    取条款的父路径（clause_path 去掉末尾自身编号，再去掉顶层分部）。
+    用于判断两个弱编号是否在同一父条款下。
+    """
+    path = getattr(clause, 'clause_path', []) or []
+    # 去掉末尾自身编号
+    if path and path[-1] == (clause.clause_no or "").strip():
+        path = path[:-1]
+    # 去掉顶层分部（第X部分）
+    import re
+    path = [s for s in path if not re.match(r'^第[一二三四五六七八九十百]+部分$', s)]
+    return path
+
+
+def _match_weak_locally(
+    pairs: list[MatchedPair],
+    left_clauses: list[ClauseBlock],
+    right_clauses: list[ClauseBlock],
+    match_threshold: float,
+) -> tuple[list[MatchedPair], dict]:
+    """
+    第四轮：弱编号局部匹配。
+
+    对仍然 missing 的弱编号左侧条款，只在同一父路径下的 extra 右侧条款里找匹配。
+    不参与全局竞争，彻底消除跨章节错配。
+    """
+    left_map = {c.clause_id: c for c in left_clauses}
+    right_map = {c.clause_id: c for c in right_clauses}
+
+    missing_pairs = {p.pair_id: p for p in pairs if p.match_type == "missing_in_right" and p.left_clause_id}
+    extra_pairs = {p.pair_id: p for p in pairs if p.match_type == "extra_in_right" and p.right_clause_id}
+
+    # 只处理弱编号的 missing
+    weak_missing = {}
+    for pid, p in missing_pairs.items():
+        lc = left_map.get(p.left_clause_id)
+        if lc and _is_weak_no(lc.clause_no or ""):
+            weak_missing[pid] = p
+
+    if not weak_missing:
+        return pairs, {"matched_count": 0, "examples": []}
+
+    # 建立 extra 右侧条款的父路径索引
+    # parent_path_key -> [right_clause_id]
+    extra_by_parent: dict[str, list[str]] = {}
+    for p in extra_pairs.values():
+        rc = right_map.get(p.right_clause_id)
+        if not rc:
+            continue
+        ppath = tuple(_parent_path(rc))
+        extra_by_parent.setdefault(ppath, []).append(p.right_clause_id)
+
+    stats = {"matched_count": 0, "examples": []}
+    pair_map = {p.pair_id: p for p in pairs}
+    absorbed_right_ids: set[str] = set()
+
+    for pid, mp in weak_missing.items():
+        lc = left_map.get(mp.left_clause_id)
+        if not lc:
+            continue
+
+        l_ppath = tuple(_parent_path(lc))
+        candidates_ids = extra_by_parent.get(l_ppath, [])
+        if not candidates_ids:
+            continue
+
+        # 在同父路径的 extra 候选里找最高分
+        # parent_path 完全相同时直接用 text_similarity，不走通用评分
+        # 通用评分对弱编号不友好（title_score=0 + OCR置信度权重会把分数压到阈值以下）
+        best_rc = None
+        best_score = 0.0
+        for rc_id in candidates_ids:
+            if rc_id in absorbed_right_ids:
+                continue
+            rc = right_map.get(rc_id)
+            if not rc:
+                continue
+            score = similarity(lc.text or "", rc.text or "")
+            if score > best_score:
+                best_score = score
+                best_rc = rc
+
+        if best_rc is None or best_score < match_threshold:
+            continue
+
+        # 找到了同父路径下的匹配，更新 pair
+        absorbed_right_ids.add(best_rc.clause_id)
+
+        # 更新 missing pair -> 正常匹配
+        pair_map[pid] = MatchedPair(
+            pair_id=pid,
+            left_clause_id=lc.clause_id,
+            right_clause_id=best_rc.clause_id,
+            match_type="weak_local_match",
+            match_score=round(best_score, 4),
+            match_confidence=_score_to_confidence(best_score),
+            need_human_review=best_score < 0.85,
+        )
+
+        # 找到对应的 extra pair，标记为已吸收（后面会从 pairs 里移除）
+        for ep in extra_pairs.values():
+            if ep.right_clause_id == best_rc.clause_id:
+                pair_map[ep.pair_id] = MatchedPair(
+                    pair_id=ep.pair_id,
+                    left_clause_id=None,
+                    right_clause_id=best_rc.clause_id,
+                    match_type="__absorbed__",
+                    match_score=0.0,
+                    match_confidence=0.0,
+                    need_human_review=False,
+                )
+                break
+
+        stats["matched_count"] += 1
+        if len(stats["examples"]) < 10:
+            stats["examples"].append({
+                "left_clause_id": lc.clause_id,
+                "right_clause_id": best_rc.clause_id,
+                "left_clause_no": lc.clause_no,
+                "right_clause_no": best_rc.clause_no,
+                "left_parent_path": list(l_ppath),
+                "score": round(best_score, 4),
+                "left_text_preview": (lc.text or "")[:60],
+                "right_text_preview": (best_rc.text or "")[:60],
+            })
+
+    # 重建 pairs，移除被吸收的 extra
+    new_pairs = [
+        pair_map.get(p.pair_id, p)
+        for p in pairs
+        if pair_map.get(p.pair_id, p).match_type != "__absorbed__"
+    ]
+
+    if stats["matched_count"]:
+        logger.info(f"弱编号局部匹配: {stats['matched_count']} 对")
+
+    return new_pairs, stats
