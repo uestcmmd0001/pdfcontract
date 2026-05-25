@@ -13,7 +13,8 @@ from typing import Optional
 
 from pmod.models.schemas import ClauseBlock, MatchedPair
 from pmod.utils.text_utils import (
-    similarity, is_weak_clause_no, is_child_clause_no, get_parent_clause_no,
+    similarity, normalize_for_compare,
+    is_weak_clause_no, is_child_clause_no, get_parent_clause_no,
 )
 
 logger = logging.getLogger("pdf_compare")
@@ -118,7 +119,6 @@ def _role_penalty(lc: ClauseBlock, rc: ClauseBlock) -> tuple[float, Optional[str
 
     返回 (penalty, reason)：
     - appendix_toc vs appendix_body：惩罚 0.15，标记 possible_toc_body_mismatch
-    - body_clause vs appendix_body：轻微惩罚 0.05
     - 其他：无惩罚
     """
     l_role = getattr(lc, 'block_role', None) or "unknown"
@@ -126,9 +126,6 @@ def _role_penalty(lc: ClauseBlock, rc: ClauseBlock) -> tuple[float, Optional[str
 
     if {l_role, r_role} == {"appendix_toc", "appendix_body"}:
         return 0.15, "possible_toc_body_mismatch"
-
-    if "body_clause" in {l_role, r_role} and "appendix_body" in {l_role, r_role}:
-        return 0.05, "body_appendix_mismatch"
 
     return 0.0, None
 
@@ -571,11 +568,17 @@ def match_clause_blocks(
         pairs, left_clauses, right_clauses, match_threshold,
     )
 
+    # 第五轮：已匹配父块覆盖 missing/extra 子条款
+    pairs, covered_stats = _repair_covered_by_parent(
+        pairs, left_clauses, right_clauses,
+    )
+
     # 把上下文诊断合并进 resolution_examples（供 match_diagnostics 使用）
     combined_diag = resolution_examples + [
         {"__context_stats__": context_stats},
         {"__merge_stats__": merge_stats},
         {"__weak_local_stats__": weak_local_stats},
+        {"__covered_by_parent_stats__": covered_stats},
     ]
 
     logger.info(
@@ -584,7 +587,8 @@ def match_clause_blocks(
         f"缺失={sum(1 for p in pairs if p.match_type=='missing_in_right')}，"
         f"新增={sum(1 for p in pairs if p.match_type=='extra_in_right')}，"
         f"父子归并={merge_stats.get('merged_count', 0)}，"
-        f"弱编号局部匹配={weak_local_stats.get('matched_count', 0)}"
+        f"弱编号局部匹配={weak_local_stats.get('matched_count', 0)}，"
+        f"父块覆盖={covered_stats.get('covered_count', 0)}"
     )
     return pairs, combined_diag
 
@@ -1029,3 +1033,269 @@ def _match_weak_locally(
         logger.info(f"弱编号局部匹配: {stats['matched_count']} 对")
 
     return new_pairs, stats
+
+
+def _repair_covered_by_parent(
+    pairs: list[MatchedPair],
+    left_clauses: list[ClauseBlock],
+    right_clauses: list[ClauseBlock],
+) -> tuple[list[MatchedPair], dict]:
+    """
+    保守修复：missing/extra 子条款已被对方已匹配父块覆盖。
+
+    这不是重新全局匹配，只处理当前已经未匹配的项，且候选仅来自对方已经
+    匹配成功的条款，避免把弱编号重新放回全局竞争。
+    """
+    left_map = {c.clause_id: c for c in left_clauses}
+    right_map = {c.clause_id: c for c in right_clauses}
+    pair_map = {p.pair_id: p for p in pairs}
+
+    matched_pairs = [
+        p for p in pairs
+        if p.match_type not in ("missing_in_right", "extra_in_right")
+        and p.left_clause_id and p.right_clause_id
+    ]
+    missing_pairs = [
+        p for p in pairs
+        if p.match_type == "missing_in_right" and p.left_clause_id
+    ]
+    extra_pairs = [
+        p for p in pairs
+        if p.match_type == "extra_in_right" and p.right_clause_id
+    ]
+
+    stats = {"covered_count": 0, "missing_covered": 0, "extra_covered": 0, "examples": []}
+
+    def _record(direction: str, child: ClauseBlock, parent: ClauseBlock, pair: MatchedPair, score: float, reason: str) -> None:
+        stats["covered_count"] += 1
+        if direction == "missing_left_covered_by_right_parent":
+            stats["missing_covered"] += 1
+        else:
+            stats["extra_covered"] += 1
+        if len(stats["examples"]) < 20:
+            stats["examples"].append({
+                "direction": direction,
+                "pair_id": pair.pair_id,
+                "child_clause_id": child.clause_id,
+                "child_clause_no": child.clause_no,
+                "child_page": child.page_start,
+                "parent_clause_id": parent.clause_id,
+                "parent_clause_no": parent.clause_no,
+                "parent_page": parent.page_start,
+                "score": round(score, 4),
+                "reason": reason,
+                "child_text_preview": (child.text or "")[:80],
+                "parent_text_preview": (parent.text or "")[:80],
+            })
+
+    # missing 左侧子条款被右侧已匹配父块覆盖
+    for mp in missing_pairs:
+        child = left_map.get(mp.left_clause_id or "")
+        if not child:
+            continue
+        best_parent = None
+        best_score = 0.0
+        best_reason = ""
+        for matched in matched_pairs:
+            parent = right_map.get(matched.right_clause_id or "")
+            sibling = left_map.get(matched.left_clause_id or "")
+            if not parent or not sibling:
+                continue
+            ok, score, reason = _is_covered_by_parent_like(child, parent, sibling)
+            if ok and score > best_score:
+                best_parent = parent
+                best_score = score
+                best_reason = reason
+
+        if best_parent:
+            pair_map[mp.pair_id] = MatchedPair(
+                pair_id=mp.pair_id,
+                left_clause_id=child.clause_id,
+                right_clause_id=best_parent.clause_id,
+                match_type="covered_by_parent",
+                match_score=round(best_score, 4),
+                match_confidence=min(0.85, _score_to_confidence(best_score)),
+                need_human_review=True,
+            )
+            _record("missing_left_covered_by_right_parent", child, best_parent, mp, best_score, best_reason)
+
+    # extra 右侧子条款被左侧已匹配父块覆盖
+    for ep in extra_pairs:
+        child = right_map.get(ep.right_clause_id or "")
+        if not child:
+            continue
+        best_parent = None
+        best_score = 0.0
+        best_reason = ""
+        for matched in matched_pairs:
+            parent = left_map.get(matched.left_clause_id or "")
+            sibling = right_map.get(matched.right_clause_id or "")
+            if not parent or not sibling:
+                continue
+            ok, score, reason = _is_covered_by_parent_like(child, parent, sibling)
+            if ok and score > best_score:
+                best_parent = parent
+                best_score = score
+                best_reason = reason
+
+        if best_parent:
+            pair_map[ep.pair_id] = MatchedPair(
+                pair_id=ep.pair_id,
+                left_clause_id=best_parent.clause_id,
+                right_clause_id=child.clause_id,
+                match_type="covered_by_parent",
+                match_score=round(best_score, 4),
+                match_confidence=min(0.85, _score_to_confidence(best_score)),
+                need_human_review=True,
+            )
+            _record("extra_right_covered_by_left_parent", child, best_parent, ep, best_score, best_reason)
+
+    new_pairs = [pair_map.get(p.pair_id, p) for p in pairs]
+    if stats["covered_count"]:
+        logger.info(
+            f"父块覆盖修复: {stats['covered_count']} 条 "
+            f"(missing={stats['missing_covered']} extra={stats['extra_covered']})"
+        )
+    return new_pairs, stats
+
+
+def _is_covered_by_parent_like(
+    child: ClauseBlock,
+    parent: ClauseBlock,
+    sibling: ClauseBlock,
+) -> tuple[bool, float, str]:
+    """判断 child 是否疑似已包含在对方 parent 大块中。"""
+    if not _safe_same_region(child, parent):
+        return False, 0.0, "different_region"
+    if not _safe_same_region(child, sibling):
+        return False, 0.0, "different_sibling_region"
+    if not _page_near_ranges(child, parent, threshold=2):
+        return False, 0.0, "far_page"
+
+    c_role = getattr(child, "block_role", None) or "unknown"
+    p_role = getattr(parent, "block_role", None) or "unknown"
+    if {c_role, p_role} == {"appendix_toc", "appendix_body"}:
+        return False, 0.0, "toc_body_mismatch"
+
+    c_no = _canonical_clause_no(child.clause_no or "")
+    p_no = _canonical_clause_no(parent.clause_no or "")
+    s_no = _canonical_clause_no(sibling.clause_no or "")
+
+    relation_score, relation_reason = _parent_relation_score(c_no, p_no, s_no, child, parent)
+    if relation_score <= 0:
+        return False, 0.0, "no_parent_relation"
+
+    coverage_score, coverage_reason = _text_coverage_score(child, parent)
+    if coverage_score <= 0:
+        return False, 0.0, "no_text_coverage"
+
+    final_score = min(0.95, max(relation_score, coverage_score) * 0.45 + coverage_score * 0.55)
+    min_required = 0.72 if len(normalize_for_compare(child.text or "")) < 60 else 0.78
+    if final_score < min_required:
+        return False, final_score, "below_threshold"
+    return True, final_score, f"{relation_reason}+{coverage_reason}"
+
+
+def _safe_same_region(a: ClauseBlock, b: ClauseBlock) -> bool:
+    ar = _region_key(a)
+    br = _region_key(b)
+    return not ar or not br or ar == br
+
+
+def _region_key(clause: ClauseBlock) -> str:
+    path = _effective_path(getattr(clause, "clause_path", []) or [])
+    if not path:
+        role = getattr(clause, "block_role", None) or ""
+        return "appendix" if role.startswith("appendix") else ""
+    for item in path:
+        if str(item).startswith("附件"):
+            return str(item)
+    if path and str(path[0]) in ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一"):
+        return str(path[0])
+    return str(path[0])
+
+
+def _page_near_ranges(a: ClauseBlock, b: ClauseBlock, threshold: int = 2) -> bool:
+    a_start, a_end = a.page_start or 0, a.page_end or a.page_start or 0
+    b_start, b_end = b.page_start or 0, b.page_end or b.page_start or 0
+    if not a_start or not b_start:
+        return False
+    if a_start <= b_end and b_start <= a_end:
+        return True
+    return min(abs(a_start - b_end), abs(b_start - a_end)) <= threshold
+
+
+def _parent_relation_score(
+    child_no: str,
+    parent_no: str,
+    sibling_no: str,
+    child: ClauseBlock,
+    parent: ClauseBlock,
+) -> tuple[float, str]:
+    if not child_no:
+        return 0.0, "no_child_no"
+
+    inferred_parent = _canonical_clause_no(get_parent_clause_no(child_no) or "")
+    declared_parent = _canonical_clause_no(getattr(child, "parent_no", None) or "")
+
+    if parent_no and parent_no in {inferred_parent, declared_parent}:
+        return 0.95, "direct_parent_no"
+
+    if sibling_no and sibling_no in {inferred_parent, declared_parent}:
+        return 0.88, "matched_sibling_is_parent"
+
+    if parent_no and child_no.startswith(parent_no + "."):
+        return 0.90, "decimal_child_of_parent"
+
+    parent_text = normalize_for_compare(parent.text or "")
+    if child_no and child_no in parent_text:
+        return 0.78, "child_no_in_parent_text"
+
+    # 11 / 12 / 13 这类父标题可被 11.1 / 12.1 / 13.1 所在大块覆盖。
+    if re.match(r"^\d{1,2}$", child_no) and (
+        parent_no.startswith(child_no + ".") or sibling_no.startswith(child_no + ".")
+    ):
+        return 0.76, "integer_parent_title_covered_by_child_block"
+
+    return 0.0, "no_relation"
+
+
+def _text_coverage_score(child: ClauseBlock, parent: ClauseBlock) -> tuple[float, str]:
+    child_text = normalize_for_compare(child.text or "")
+    parent_text = normalize_for_compare(parent.text or "")
+    child_title = normalize_for_compare(child.title or "")
+    if not child_text or not parent_text:
+        return 0.0, "empty_text"
+
+    if len(child_text) <= 40:
+        probe = child_title or child_text
+        if probe and probe in parent_text:
+            return 0.92, "short_title_contained"
+        if child_text in parent_text:
+            return 0.90, "short_text_contained"
+
+    probe = _core_probe(child_text)
+    if probe and probe in parent_text:
+        return 0.88, "core_probe_contained"
+
+    sim = similarity(child_text[:500], parent_text[:800])
+    if sim >= 0.80:
+        return sim, "text_similarity"
+
+    # OCR 截断常见：一侧是另一侧开头的可见前缀。
+    prefix = child_text[:80]
+    if len(prefix) >= 40 and prefix in parent_text:
+        return 0.82, "visible_prefix_contained"
+
+    return 0.0, "not_covered"
+
+
+def _core_probe(text: str) -> str:
+    """取一段较稳定的核心文本用于包含判断。"""
+    if not text:
+        return ""
+    # 去掉开头条款编号，避免只靠编号命中。
+    cleaned = re.sub(r"^(?:第[一二三四五六七八九十百]+条|附件[一二三四五六七八九十\d-]+|[（(]?\d{1,2}[）)]?|[一二三四五六七八九十]+)[.、:：]?", "", text)
+    if len(cleaned) < 20:
+        return cleaned
+    return cleaned[:120]

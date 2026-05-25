@@ -33,7 +33,7 @@ def build_field_evidence(
     result: dict[str, list[EvidenceItem]] = {}
 
     for pair in pairs:
-        if pair.match_type in ("missing_in_right", "extra_in_right"):
+        if pair.match_type in ("missing_in_right", "extra_in_right", "covered_by_parent"):
             result[pair.pair_id] = []
             continue
 

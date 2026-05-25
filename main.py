@@ -13,6 +13,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -492,10 +493,35 @@ def _classify_result_layer(
         )
         return not no and role in ("unknown", "signature", "") and signature_hits >= 2
 
+    def _is_top_section_title(clause) -> bool:
+        if not clause:
+            return False
+        no = (clause.clause_no or "").strip()
+        title = (clause.title or "").strip()
+        text = _text(clause).strip()
+        normalized = "".join(text.split())
+        if len(normalized) > 40:
+            return False
+        if not re.match(r"^第[一二三四五六七八九十百]+部分$", no):
+            return False
+        return normalized in {
+            no,
+            f"{no}{title.replace(' ', '')}",
+            title.replace(" ", ""),
+        } or normalized.startswith(no)
+
     if _is_ocr_failure(lc) or _is_ocr_failure(rc) or _is_signature_page(lc) or _is_signature_page(rc):
         return "parsing_issue"
 
+    if pair.match_type in ("extra_in_right", "missing_in_right") and (
+        _is_top_section_title(lc) or _is_top_section_title(rc)
+    ):
+        return "parsing_issue"
+
     if pair.match_type in ("extra_in_right", "missing_in_right"):
+        return "review_item"
+
+    if pair.match_type == "covered_by_parent":
         return "review_item"
 
     suspicious_markers = ("疑似", "OCR", "遮挡", "目录错配", "人工复核", "未匹配")

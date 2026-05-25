@@ -43,10 +43,16 @@ def _merge_group(clauses: list[ClauseBlock]) -> ClauseBlock:
     clauses = sorted(clauses, key=lambda c: (c.page_start, c.clause_id))
     first = clauses[0]
     merged_text_parts = []
+    seen_texts = set()
     for c in clauses:
         text = (c.text or "").strip()
-        if text:
-            merged_text_parts.append(text)
+        if not text:
+            continue
+        normalized = re.sub(r"\s+", "", text)
+        if normalized in seen_texts:
+            continue
+        seen_texts.add(normalized)
+        merged_text_parts.append(text)
 
     merged_text = "\n".join(merged_text_parts)
     return ClauseBlock(

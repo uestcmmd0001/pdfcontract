@@ -39,7 +39,8 @@ def judge_pairs_with_llm(
         has_evidence = 1 if evidence_map.get(pair.pair_id) else 0
         type_pri = {
             "missing_in_right": 0, "extra_in_right": 1,
-            "low_confidence": 2, "clause_no": 3, "title": 4, "text": 5,
+            "covered_by_parent": 2,
+            "low_confidence": 3, "clause_no": 4, "title": 5, "text": 6,
         }.get(pair.match_type, 9)
         return (-has_evidence, type_pri)
 
@@ -98,6 +99,17 @@ def _judge_pair(
             severity="medium",
             summary=f"右侧 PDF 新增条款: {(rc.title or rc.clause_no or '未知') if rc else '未知'}",
             diff_confidence=0.95,
+            need_human_review=True,
+        )
+
+    if pair.match_type == "covered_by_parent":
+        return LLMJudgeResult(
+            pair_id=pair.pair_id,
+            is_different=True,
+            diff_type="已被父条款覆盖，需复核",
+            severity="low",
+            summary="该条款未找到独立对应块，但疑似已包含在对方父条款或合并条款中，建议人工复核匹配关系。",
+            diff_confidence=0.85,
             need_human_review=True,
         )
 
