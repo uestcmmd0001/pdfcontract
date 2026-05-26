@@ -381,7 +381,19 @@ def _merge_results(
             pair, lc, rc, left_map, right_map, parse_issues or []
         )
         signature_info_issue = _looks_like_signature_info_issue(pair, lc, rc)
-        if attachment_parse_issue:
+        if pair.match_type == "attachment_parse_issue_pair":
+            final_diff_type = "解析异常/附件OCR不完整"
+            final_severity = "medium"
+            final_summary = (
+                "同一附件在两侧均出现，但一侧仅识别到标题、签署或盖章信息，"
+                "另一侧为较完整正文/表格；疑似扫描件附件OCR解析不完整，"
+                "无法确认附件正文是否完整一致，需人工核查原PDF。"
+            )
+            if "附件一侧仅识别到标题/盖章，不能按真实新增或缺失处理" not in review_reasons:
+                review_reasons.append("附件一侧仅识别到标题/盖章，不能按真实新增或缺失处理")
+            need_review = True
+            result_layer = "parsing_issue"
+        elif attachment_parse_issue:
             final_diff_type = "解析异常/附件OCR不完整"
             final_severity = "medium"
             final_summary = attachment_parse_issue
@@ -708,10 +720,11 @@ def _classify_result_layer(
         "covered_by_parent",
         "repaired_unmatched_pair",
         "appendix_local_match",
+        "attachment_parse_issue_pair",
         "parent_to_children",
         "children_to_parent",
     ):
-        return "merged_item"
+        return "parsing_issue" if pair.match_type == "attachment_parse_issue_pair" else "merged_item"
 
     if pair.match_type in ("extra_in_right", "missing_in_right"):
         return "review_item"
@@ -821,7 +834,8 @@ def _looks_like_ocr_truncation_issue(
         return False
     if pair.match_type not in (
         "low_confidence", "covered_by_parent", "repaired_unmatched_pair",
-        "appendix_local_match", "parent_to_children", "children_to_parent", "clause_no", "title",
+        "appendix_local_match", "attachment_parse_issue_pair",
+        "parent_to_children", "children_to_parent", "clause_no", "title",
     ):
         return False
 

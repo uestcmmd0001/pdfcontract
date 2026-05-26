@@ -622,6 +622,16 @@ def match_clause_blocks(
         pairs, left_clauses, right_clauses,
     )
 
+    # 第十二轮：同侧已有匹配块覆盖剩余重复附件标题/分页残留
+    pairs, matched_duplicate_stats = _repair_duplicate_unmatched_against_matched(
+        pairs, left_clauses, right_clauses,
+    )
+
+    # 第十三轮：附件 OCR 不完整导致的一缺一增合并为解析异常对
+    pairs, attachment_issue_stats = _repair_attachment_parse_issue_pairs(
+        pairs, left_clauses, right_clauses,
+    )
+
     # 把上下文诊断合并进 resolution_examples（供 match_diagnostics 使用）
     combined_diag = resolution_examples + [
         {"__context_stats__": context_stats},
@@ -635,6 +645,8 @@ def match_clause_blocks(
         {"__structure_title_stats__": structure_title_stats},
         {"__mirror_repair_stats__": mirror_stats},
         {"__duplicate_unmatched_stats__": duplicate_unmatched_stats},
+        {"__matched_duplicate_stats__": matched_duplicate_stats},
+        {"__attachment_issue_stats__": attachment_issue_stats},
     ]
 
     logger.info(
@@ -651,7 +663,9 @@ def match_clause_blocks(
         f"子条款覆盖={child_parent_stats.get('covered_count', 0)}，"
         f"结构标题归并={structure_title_stats.get('covered_count', 0)}，"
         f"镜像配对={mirror_stats.get('repaired_count', 0)}，"
-        f"重复块归并={duplicate_unmatched_stats.get('deduped_count', 0)}"
+        f"重复块归并={duplicate_unmatched_stats.get('deduped_count', 0)}，"
+        f"已匹配重复块归并={matched_duplicate_stats.get('deduped_count', 0)}，"
+        f"附件异常归并={attachment_issue_stats.get('paired_count', 0)}"
     )
     return pairs, combined_diag
 
@@ -1665,7 +1679,9 @@ def _repair_left_child_covered_by_right_block(
 
     for mp in missing_pairs:
         child = left_map.get(mp.left_clause_id or "")
-        if not child or _is_local_repeated_no(child.clause_no or ""):
+        if not child:
+            continue
+        if _is_local_repeated_no(child.clause_no or "") and not _has_explicit_parent_context(child):
             continue
         best_parent = None
         best_score = 0.0
@@ -1707,6 +1723,18 @@ def _repair_left_child_covered_by_right_block(
     if stats["covered_count"]:
         logger.info(f"左子条款被右父块覆盖修复: {stats['covered_count']} 条")
     return new_pairs, stats
+
+
+def _has_explicit_parent_context(clause: ClauseBlock) -> bool:
+    """弱编号只有在已有明确父路径时才允许进入父块覆盖修复。"""
+    path = _effective_path(getattr(clause, "clause_path", []) or [])
+    no = _canonical_clause_no(clause.clause_no or "")
+    parent = _canonical_clause_no(getattr(clause, "parent_no", None) or "")
+    if parent:
+        return True
+    if no and path and _canonical_clause_no(str(path[-1])) == no:
+        return len(path) >= 3
+    return len(path) >= 2
 
 
 def _is_left_child_covered_by_right_block(child: ClauseBlock, right_block: ClauseBlock) -> tuple[bool, float, str]:
@@ -1819,6 +1847,7 @@ def _find_right_child_for_structure_title(title: ClauseBlock, right_clauses: lis
     title_text = _body_text_for_compare(title.text or "")
     best = None
     best_score = 0.0
+    is_top_part = bool(re.match(r"^第[一二三四五六七八九十百]+部分$", no))
     for rc in right_clauses:
         if not _page_near_ranges(title, rc, threshold=2):
             continue
@@ -1836,10 +1865,39 @@ def _find_right_child_for_structure_title(title: ClauseBlock, right_clauses: lis
             score = 0.84
         elif no and no in r_text:
             score = 0.78
+        elif is_top_part and _is_numbered_body_clause(rc):
+            distance = _page_distance(title, rc)
+            if distance <= 0:
+                score = 0.80
+            elif distance == 1:
+                score = 0.79
+            elif distance == 2:
+                score = 0.78
         if score > best_score:
             best = rc
             best_score = score
     return best if best_score >= 0.78 else None
+
+
+def _is_numbered_body_clause(clause: ClauseBlock) -> bool:
+    no = _canonical_clause_no(clause.clause_no or "")
+    if not no:
+        return False
+    role = getattr(clause, "block_role", None) or ""
+    if role in ("signature", "appendix_toc"):
+        return False
+    text = _body_text_for_compare(clause.text or "")
+    return len(text) >= 6
+
+
+def _page_distance(a: ClauseBlock, b: ClauseBlock) -> int:
+    a_start, a_end = a.page_start or 0, a.page_end or a.page_start or 0
+    b_start, b_end = b.page_start or 0, b.page_end or b.page_start or 0
+    if not a_start or not b_start:
+        return 999
+    if a_start <= b_end and b_start <= a_end:
+        return 0
+    return min(abs(a_start - b_end), abs(b_start - a_end))
 
 
 def _repair_local_same_no_unmatched(
@@ -2029,6 +2087,262 @@ def _repair_duplicate_unmatched_blocks(
     if stats["deduped_count"]:
         logger.info(f"重复无编号块归并: {stats['deduped_count']} 条")
     return new_pairs, stats
+
+
+def _repair_duplicate_unmatched_against_matched(
+    pairs: list[MatchedPair],
+    left_clauses: list[ClauseBlock],
+    right_clauses: list[ClauseBlock],
+) -> tuple[list[MatchedPair], dict]:
+    """剩余落单块若与同侧已匹配块同编号同文本，则视为分页/重复标题残留。"""
+    left_map = {c.clause_id: c for c in left_clauses}
+    right_map = {c.clause_id: c for c in right_clauses}
+    pair_map = {p.pair_id: p for p in pairs}
+    matched_left: dict[tuple[str, str], ClauseBlock] = {}
+    matched_right: dict[tuple[str, str], ClauseBlock] = {}
+
+    for pair in pairs:
+        if pair.match_type in ("missing_in_right", "extra_in_right"):
+            continue
+        if pair.left_clause_id:
+            clause = left_map.get(pair.left_clause_id)
+            key = _same_side_duplicate_key(clause)
+            if key:
+                matched_left.setdefault(key, clause)
+        if pair.right_clause_id:
+            clause = right_map.get(pair.right_clause_id)
+            key = _same_side_duplicate_key(clause)
+            if key:
+                matched_right.setdefault(key, clause)
+
+    stats = {"deduped_count": 0, "missing_deduped": 0, "extra_deduped": 0, "examples": []}
+
+    for pair in pairs:
+        if pair.match_type == "extra_in_right" and pair.right_clause_id:
+            clause = right_map.get(pair.right_clause_id)
+            key = _same_side_duplicate_key(clause)
+            parent = matched_right.get(key) if key else None
+            if not clause or not parent or parent.clause_id == clause.clause_id:
+                continue
+            pair_map[pair.pair_id] = MatchedPair(
+                pair_id=pair.pair_id,
+                left_clause_id=None,
+                right_clause_id=clause.clause_id,
+                match_type="covered_by_parent",
+                match_score=0.90,
+                match_confidence=0.85,
+                need_human_review=True,
+            )
+            stats["deduped_count"] += 1
+            stats["extra_deduped"] += 1
+            _record_matched_duplicate(stats, pair, clause, parent, "extra_duplicate_covered_by_matched")
+        elif pair.match_type == "missing_in_right" and pair.left_clause_id:
+            clause = left_map.get(pair.left_clause_id)
+            key = _same_side_duplicate_key(clause)
+            parent = matched_left.get(key) if key else None
+            if not clause or not parent or parent.clause_id == clause.clause_id:
+                continue
+            pair_map[pair.pair_id] = MatchedPair(
+                pair_id=pair.pair_id,
+                left_clause_id=clause.clause_id,
+                right_clause_id=None,
+                match_type="covered_by_parent",
+                match_score=0.90,
+                match_confidence=0.85,
+                need_human_review=True,
+            )
+            stats["deduped_count"] += 1
+            stats["missing_deduped"] += 1
+            _record_matched_duplicate(stats, pair, clause, parent, "missing_duplicate_covered_by_matched")
+
+    new_pairs = [pair_map.get(p.pair_id, p) for p in pairs]
+    if stats["deduped_count"]:
+        logger.info(
+            f"已匹配重复块归并: {stats['deduped_count']} 条 "
+            f"(missing={stats['missing_deduped']} extra={stats['extra_deduped']})"
+        )
+    return new_pairs, stats
+
+
+def _same_side_duplicate_key(clause: ClauseBlock | None) -> tuple[str, str] | None:
+    if not clause:
+        return None
+    no = _canonical_clause_no(clause.clause_no or "")
+    if not no:
+        return None
+    text = _body_text_for_compare(clause.text or "")
+    if not text:
+        return None
+    if len(text) > 80:
+        return None
+    role = getattr(clause, "block_role", None) or ""
+    path = getattr(clause, "clause_path", []) or []
+    if not (
+        no.startswith("附件")
+        or role in ("table", "appendix_body", "appendix_toc")
+        or any(str(item).startswith("附件") for item in path)
+    ):
+        return None
+    return no, text
+
+
+def _record_matched_duplicate(
+    stats: dict,
+    pair: MatchedPair,
+    clause: ClauseBlock,
+    parent: ClauseBlock,
+    direction: str,
+) -> None:
+    if len(stats["examples"]) >= 10:
+        return
+    stats["examples"].append({
+        "pair_id": pair.pair_id,
+        "direction": direction,
+        "clause_id": clause.clause_id,
+        "clause_no": clause.clause_no,
+        "page": clause.page_start,
+        "matched_clause_id": parent.clause_id,
+        "matched_page": parent.page_start,
+        "text_preview": (clause.text or "")[:100],
+    })
+
+
+def _repair_attachment_parse_issue_pairs(
+    pairs: list[MatchedPair],
+    left_clauses: list[ClauseBlock],
+    right_clauses: list[ClauseBlock],
+) -> tuple[list[MatchedPair], dict]:
+    """附件同名一缺一增但一侧只有标题/盖章时，合并为解析异常对。"""
+    left_map = {c.clause_id: c for c in left_clauses}
+    right_map = {c.clause_id: c for c in right_clauses}
+    pair_map = {p.pair_id: p for p in pairs}
+    missing_pairs = [
+        p for p in pairs
+        if p.match_type == "missing_in_right" and p.left_clause_id
+    ]
+    extra_pairs = [
+        p for p in pairs
+        if p.match_type == "extra_in_right" and p.right_clause_id
+    ]
+    absorbed_extra_pair_ids: set[str] = set()
+    stats = {"paired_count": 0, "examples": []}
+
+    for mp in missing_pairs:
+        lc = left_map.get(mp.left_clause_id or "")
+        if not _is_attachment_body_like(lc):
+            continue
+        best_ep = None
+        best_rc = None
+        best_score = 0.0
+        for ep in extra_pairs:
+            if ep.pair_id in absorbed_extra_pair_ids:
+                continue
+            rc = right_map.get(ep.right_clause_id or "")
+            ok, score = _is_attachment_parse_issue_pair(lc, rc)
+            if ok and score > best_score:
+                best_ep = ep
+                best_rc = rc
+                best_score = score
+        if not best_ep or not best_rc:
+            continue
+
+        absorbed_extra_pair_ids.add(best_ep.pair_id)
+        pair_map[mp.pair_id] = MatchedPair(
+            pair_id=mp.pair_id,
+            left_clause_id=lc.clause_id,
+            right_clause_id=best_rc.clause_id,
+            match_type="attachment_parse_issue_pair",
+            match_score=round(best_score, 4),
+            match_confidence=0.50,
+            need_human_review=True,
+        )
+        pair_map[best_ep.pair_id] = MatchedPair(
+            pair_id=best_ep.pair_id,
+            left_clause_id=None,
+            right_clause_id=best_rc.clause_id,
+            match_type="__absorbed__",
+            match_score=0.0,
+            match_confidence=0.0,
+            need_human_review=False,
+        )
+        stats["paired_count"] += 1
+        if len(stats["examples"]) < 10:
+            stats["examples"].append({
+                "missing_pair_id": mp.pair_id,
+                "extra_pair_id": best_ep.pair_id,
+                "left_clause_id": lc.clause_id,
+                "right_clause_id": best_rc.clause_id,
+                "left_clause_no": lc.clause_no,
+                "right_clause_no": best_rc.clause_no,
+                "left_page": lc.page_start,
+                "right_page": best_rc.page_start,
+                "score": round(best_score, 4),
+                "left_text_preview": (lc.text or "")[:100],
+                "right_text_preview": (best_rc.text or "")[:100],
+            })
+
+    new_pairs = [
+        pair_map.get(p.pair_id, p)
+        for p in pairs
+        if pair_map.get(p.pair_id, p).match_type != "__absorbed__"
+    ]
+    if stats["paired_count"]:
+        logger.info(f"附件解析异常归并: {stats['paired_count']} 对")
+    return new_pairs, stats
+
+
+def _is_attachment_parse_issue_pair(left_clause: ClauseBlock | None, right_clause: ClauseBlock | None) -> tuple[bool, float]:
+    if not left_clause or not right_clause:
+        return False, 0.0
+    if not _is_attachment_body_like(left_clause) or not _is_attachment_body_like(right_clause):
+        return False, 0.0
+    if not _same_attachment_key(left_clause, right_clause):
+        return False, 0.0
+    if not _page_near_ranges(left_clause, right_clause, threshold=2):
+        return False, 0.0
+
+    l_text = _body_text_for_compare(left_clause.text or "")
+    r_text = _body_text_for_compare(right_clause.text or "")
+    if len(l_text) < 120 or len(r_text) > 120:
+        return False, 0.0
+    if not _looks_like_signature_or_title_only(right_clause):
+        return False, 0.0
+    title_score = similarity(left_clause.title or left_clause.clause_no or "", right_clause.title or right_clause.clause_no or "")
+    return True, max(0.78, min(0.88, title_score))
+
+
+def _is_attachment_body_like(clause: ClauseBlock | None) -> bool:
+    if not clause:
+        return False
+    no = _canonical_clause_no(clause.clause_no or "")
+    role = getattr(clause, "block_role", None) or ""
+    path = getattr(clause, "clause_path", []) or []
+    text = (clause.text or "").strip()
+    return (
+        no.startswith("附件")
+        or role.startswith("appendix")
+        or any(str(item).startswith("附件") for item in path)
+        or text.startswith("附件")
+    )
+
+
+def _same_attachment_key(a: ClauseBlock, b: ClauseBlock) -> bool:
+    a_no = _canonical_clause_no(a.clause_no or "")
+    b_no = _canonical_clause_no(b.clause_no or "")
+    if a_no and b_no and a_no == b_no and a_no.startswith("附件"):
+        return True
+    a_title = normalize_for_compare(a.title or a.text or "")
+    b_title = normalize_for_compare(b.title or b.text or "")
+    return bool(a_title and b_title and (a_title[:30] in b_title or b_title[:30] in a_title))
+
+
+def _looks_like_signature_or_title_only(clause: ClauseBlock) -> bool:
+    text = (clause.text or "").strip()
+    norm = normalize_for_compare(text)
+    if len(norm) <= 40:
+        return True
+    hits = sum(1 for kw in ("发包人", "承包人", "盖章", "签章", "法定代表人", "授权代表") if kw in text)
+    return hits >= 2 and len(norm) <= 140
 
 
 def _is_non_body_signature_block(clause: ClauseBlock) -> bool:
@@ -2526,7 +2840,7 @@ def _core_probe(text: str) -> str:
     if not text:
         return ""
     # 去掉开头条款编号，避免只靠编号命中。
-    cleaned = re.sub(r"^(?:第[一二三四五六七八九十百]+条|附件[一二三四五六七八九十\d-]+|[（(]?\d{1,2}[）)]?|[一二三四五六七八九十]+)[.、:：]?", "", text)
+    cleaned = re.sub(r"^(?:第[一二三四五六七八九十百]+条|附件[一二三四五六七八九十\d-]+|\d{1,3}(?:\.\d{1,3})+|[（(]?\d{1,2}[）)]?|[一二三四五六七八九十]+)[.、:：\s]?", "", text)
     if len(cleaned) < 20:
         return cleaned
     return cleaned[:120]

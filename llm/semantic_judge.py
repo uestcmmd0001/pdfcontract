@@ -23,6 +23,7 @@ _MERGED_MATCH_TYPES = {
     "covered_by_parent",
     "repaired_unmatched_pair",
     "appendix_local_match",
+    "attachment_parse_issue_pair",
     "parent_to_children",
     "children_to_parent",
 }
@@ -47,7 +48,7 @@ def judge_pairs_with_llm(
         type_pri = {
             "missing_in_right": 0, "extra_in_right": 1,
             "covered_by_parent": 2, "repaired_unmatched_pair": 2,
-            "appendix_local_match": 2,
+            "appendix_local_match": 2, "attachment_parse_issue_pair": 2,
             "parent_to_children": 2, "children_to_parent": 2,
             "low_confidence": 3, "clause_no": 4, "title": 5, "text": 6,
         }.get(pair.match_type, 9)
@@ -169,6 +170,20 @@ def _judge_pair(
             severity="low",
             summary="该附件内编号条款按同附件、同页和文本相似度重新配对，建议抽查确认。",
             diff_confidence=0.80,
+            need_human_review=True,
+        )
+
+    if pair.match_type == "attachment_parse_issue_pair":
+        return LLMJudgeResult(
+            pair_id=pair.pair_id,
+            is_different=True,
+            diff_type="解析异常/附件OCR不完整",
+            severity="medium",
+            summary=(
+                "同一附件在一侧识别为完整正文/表格，另一侧仅识别到标题、签署或盖章信息；"
+                "这更可能是扫描件/OCR解析不完整，不能判定为真实新增或缺失，需人工核查原PDF。"
+            ),
+            diff_confidence=0.90,
             need_human_review=True,
         )
 
