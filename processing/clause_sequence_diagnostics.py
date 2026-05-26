@@ -88,7 +88,7 @@ def _detect_sequence_issues(clauses: list[ClauseBlock]) -> dict:
 
 def _hierarchy_diagnostics(clauses: list[ClauseBlock]) -> dict:
     """统计层级信息填充质量。"""
-    from pmod.utils.text_utils import _WEAK_NO_RE
+    from pmod.utils.text_utils import is_weak_clause_no
 
     total = len(clauses)
     missing_parent = sum(1 for c in clauses if c.clause_no and not c.parent_no
@@ -99,7 +99,7 @@ def _hierarchy_diagnostics(clauses: list[ClauseBlock]) -> dict:
         role = c.block_role or "unknown"
         role_dist[role] = role_dist.get(role, 0) + 1
 
-    weak_nos = [c for c in clauses if c.clause_no and _WEAK_NO_RE.match(c.clause_no.strip())]
+    weak_nos = [c for c in clauses if c.clause_no and is_weak_clause_no(c.clause_no)]
     weak_missing_parent = sum(1 for c in weak_nos if not c.parent_no)
 
     # path 长度统计

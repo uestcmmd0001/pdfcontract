@@ -49,6 +49,7 @@ def export_excel(run_dir: str | Path, diff_results: list[DiffResult]) -> Path:
 
     _write_sheet(ws, [d for d in diff_results if d.result_layer == "confirmed_diff"])
     _write_sheet(wb.create_sheet("需人工复核"), [d for d in diff_results if d.result_layer == "review_item"])
+    _write_sheet(wb.create_sheet("已归并项"), [d for d in diff_results if d.result_layer == "merged_item"])
     _write_sheet(wb.create_sheet("解析异常"), [d for d in diff_results if d.result_layer == "parsing_issue"])
     _write_sheet(wb.create_sheet("全部结果"), diff_results)
 
@@ -117,5 +118,6 @@ def _layer_label(layer: str) -> str:
     return {
         "confirmed_diff": "确认差异",
         "review_item": "需人工复核",
+        "merged_item": "已归并项",
         "parsing_issue": "解析异常",
     }.get(layer, layer or "需人工复核")

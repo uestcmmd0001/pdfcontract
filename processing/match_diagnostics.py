@@ -181,14 +181,20 @@ def save_match_diagnostics(
     ctx_stats = {}
     merge_stats = {}
     covered_stats = {}
+    mirror_stats = {}
+    appendix_local_stats = {}
     real_resolution = []
     for item in (resolution_examples or []):
         if "__context_stats__" in item:
             ctx_stats = item["__context_stats__"]
         elif "__merge_stats__" in item:
             merge_stats = item["__merge_stats__"]
+        elif "__appendix_local_stats__" in item:
+            appendix_local_stats = item["__appendix_local_stats__"]
         elif "__covered_by_parent_stats__" in item:
             covered_stats = item["__covered_by_parent_stats__"]
+        elif "__mirror_repair_stats__" in item:
+            mirror_stats = item["__mirror_repair_stats__"]
         else:
             real_resolution.append(item)
 
@@ -202,6 +208,10 @@ def save_match_diagnostics(
         "covered_missing_count": covered_stats.get("missing_covered", 0),
         "covered_extra_count": covered_stats.get("extra_covered", 0),
         "covered_by_parent_examples": covered_stats.get("examples", []),
+        "mirror_repaired_count": mirror_stats.get("repaired_count", 0),
+        "mirror_repair_examples": mirror_stats.get("examples", []),
+        "appendix_local_matched_count": appendix_local_stats.get("matched_count", 0),
+        "appendix_local_examples": appendix_local_stats.get("examples", []),
     }
 
     # P1A-3 弱编号上下文约束诊断
@@ -251,6 +261,10 @@ def save_match_diagnostics(
             f"父块覆盖修复: {pc['covered_by_parent_count']} 条 "
             f"(missing={pc['covered_missing_count']} extra={pc['covered_extra_count']})"
         )
+    if pc["mirror_repaired_count"]:
+        logger.info(f"镜像缺失/新增配对修复: {pc['mirror_repaired_count']} 对")
+    if pc["appendix_local_matched_count"]:
+        logger.info(f"附件内局部匹配: {pc['appendix_local_matched_count']} 对")
     wcd = diag["weak_context_diagnostics"]
     if wcd["candidate_weak_context_downgraded_count"] or wcd["candidate_weak_context_boosted_count"]:
         logger.info(

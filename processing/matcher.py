@@ -14,7 +14,7 @@ from typing import Optional
 from pmod.models.schemas import ClauseBlock, MatchedPair
 from pmod.utils.text_utils import (
     similarity, normalize_for_compare,
-    is_weak_clause_no, is_child_clause_no, get_parent_clause_no,
+    is_weak_clause_no, get_parent_clause_no,
 )
 
 logger = logging.getLogger("pdf_compare")
@@ -29,32 +29,6 @@ _NEAR_PAGE_THRESHOLD = 2
 
 # 顶层分部编号，比较 clause_path 时忽略
 _TOP_LEVEL_PART_RE = re.compile(r'^第[一二三四五六七八九十百]+部分$')
-
-
-# ── 弱编号判断 ────────────────────────────────────────────────────────────────
-
-def _is_weak_no(clause_no: str) -> bool:
-    """
-    判断是否是弱编号（在合同不同章节高频重复，不能单独作为强锚点）。
-
-    弱编号：
-    - 纯小整数：1~9
-    - 中文小节：一、二、三...十
-    - 括号编号：(1)、(2)、（1）、（2）等
-    """
-    no = (clause_no or "").strip()
-    if not no:
-        return False
-    # 括号编号
-    if re.match(r'^[（(]\d{1,2}[）)]$', no):
-        return True
-    # 纯小整数 1~9
-    if re.match(r'^\d+$', no) and int(no) < 10:
-        return True
-    # 中文小节（一~十）
-    if re.match(r'^[一二三四五六七八九十]+$', no):
-        return True
-    return False
 
 
 # ── 上下文评分 ────────────────────────────────────────────────────────────────
@@ -111,6 +85,19 @@ def _context_score(lc: ClauseBlock, rc: ClauseBlock) -> float:
     return round(overlap_ratio, 4)
 
 
+def _has_same_parent_context(lc: ClauseBlock, rc: ClauseBlock) -> bool:
+    """弱编号/局部重复编号高置信匹配必须依赖非空且一致的父路径。"""
+    l_ctx = tuple(_parent_path(lc))
+    r_ctx = tuple(_parent_path(rc))
+    return bool(l_ctx and r_ctx and l_ctx == r_ctx)
+
+
+def _is_local_repeated_no(clause_no: str) -> bool:
+    """matcher 统一使用 text_utils.is_weak_clause_no 的弱编号口径。"""
+    no = _canonical_clause_no(clause_no)
+    return bool(no) and is_weak_clause_no(no)
+
+
 # ── block_role 保护 ───────────────────────────────────────────────────────────
 
 def _role_penalty(lc: ClauseBlock, rc: ClauseBlock) -> tuple[float, Optional[str]]:
@@ -142,6 +129,22 @@ def _canonical_clause_no(clause_no: str) -> str:
 
 def _same_clause_no(l_no: str, r_no: str) -> bool:
     return bool(l_no and r_no and _canonical_clause_no(l_no) == _canonical_clause_no(r_no))
+
+
+def _clause_identity_key(clause: ClauseBlock) -> tuple:
+    """Clause id can repeat for OCR fallback blocks, so include page and source block identity."""
+    return (
+        clause.clause_id,
+        clause.source_file,
+        clause.page_start,
+        clause.page_end,
+        tuple(clause.source_blocks or []),
+        _text_fingerprint(clause.text or ""),
+    )
+
+
+def _text_fingerprint(text: str, limit: int = 120) -> str:
+    return normalize_for_compare(text or "")[:limit]
 
 
 def _is_toc_like(clause: ClauseBlock) -> bool:
@@ -250,7 +253,16 @@ def _score_pair_detailed(
     # If nearby clauses have the same number and near-identical visible text,
     # treat them as a strong match. This prevents true counterparts from being
     # pushed below threshold by weak titles, OCR confidence, or TOC heuristics.
-    if same_no and _is_near_page(lc, rc) and text_score >= _HIGH_TEXT_SIMILARITY and not role_reason:
+    no_is_local_repeated = _is_local_repeated_no(l_no) or _is_local_repeated_no(r_no)
+    same_parent_context = _has_same_parent_context(lc, rc)
+
+    if (
+        same_no
+        and _is_near_page(lc, rc)
+        and text_score >= _HIGH_TEXT_SIMILARITY
+        and not role_reason
+        and (not no_is_local_repeated or same_parent_context)
+    ):
         forced_score = max(_HIGH_TEXT_SIMILARITY, text_score * 0.95)
         breakdown = {
             "title_score": round(title_score, 4),
@@ -276,7 +288,7 @@ def _score_pair_detailed(
     one_side_very_short = (l_len < 30 or r_len < 30)
     title_or_no_match = (
         title_score >= 0.85
-        or (same_no and not is_weak_clause_no(_canonical_clause_no(l_no)))
+        or (same_no and not no_is_local_repeated)
     )
 
     if one_side_very_short and title_or_no_match and not _is_toc_like(lc) and not _is_toc_like(rc):
@@ -301,7 +313,7 @@ def _score_pair_detailed(
         base_score = title_score
         match_type = "title"
     elif same_no:
-        if not is_weak_clause_no(_canonical_clause_no(l_no)):
+        if not no_is_local_repeated:
             base_score = max(0.75, 0.4 * title_score + 0.5 * text_score + 0.2)
         else:
             base_score = 0.4 * title_score + 0.6 * text_score
@@ -315,18 +327,17 @@ def _score_pair_detailed(
     ctx_adjustment = 0.0
     ctx_reason = None
 
-    both_weak = _is_weak_no(l_no) and _is_weak_no(r_no)
-    either_weak = _is_weak_no(l_no) or _is_weak_no(r_no)
+    either_weak = no_is_local_repeated
 
     if either_weak:
         ctx_score = _context_score(lc, rc)
 
-        if ctx_score >= 0.8:
+        if same_parent_context and ctx_score >= 0.8:
             ctx_adjustment = +0.05
             ctx_reason = "weak_context_boosted"
             if context_stats is not None:
                 context_stats["candidate_boosted"] = context_stats.get("candidate_boosted", 0) + 1
-        elif ctx_score >= 0.5:
+        elif same_parent_context or ctx_score >= 0.5:
             ctx_reason = "weak_context_ok"
             if context_stats is not None:
                 context_stats["candidate_checked"] = context_stats.get("candidate_checked", 0) + 1
@@ -389,7 +400,7 @@ def match_clause_blocks(
     """
     pairs: list[MatchedPair] = []
     pair_counter = 0
-    matched_right_ids: set[str] = set()
+    matched_right_keys: set[tuple] = set()
     resolution_examples: list[dict] = []
 
     # 上下文约束诊断计数器
@@ -419,6 +430,9 @@ def match_clause_blocks(
         pair_counter += 1
         return f"pair_{pair_counter:03d}"
 
+    def _right_key(clause: ClauseBlock) -> tuple:
+        return _clause_identity_key(clause)
+
     # 第一轮：为每个左侧条款找最佳右侧匹配
     for lc in left_clauses:
         best_rc: ClauseBlock | None = None
@@ -427,7 +441,7 @@ def match_clause_blocks(
         best_breakdown: dict = {}
 
         for rc in right_clauses:
-            if rc.clause_id in matched_right_ids:
+            if _right_key(rc) in matched_right_keys:
                 continue
             score, mtype, breakdown = _score_pair_detailed(lc, rc, context_stats)
 
@@ -450,7 +464,7 @@ def match_clause_blocks(
 
             # final-pair 弱编号调整示例（最多20条）
             if ctx_reason and (ctx_reason != "weak_context_ok") and len(context_stats["examples"]) < 20:
-                if _is_weak_no(lc_no) or _is_weak_no(rc_no):
+                if _is_local_repeated_no(lc_no) or _is_local_repeated_no(rc_no):
                     context_stats["examples"].append({
                         "left_clause_id": lc.clause_id,
                         "right_clause_id": best_rc.clause_id,
@@ -487,7 +501,7 @@ def match_clause_blocks(
                 })
 
         if best_rc is not None and best_score >= match_threshold:
-            matched_right_ids.add(best_rc.clause_id)
+            matched_right_keys.add(_right_key(best_rc))
             need_review = best_score < high_confidence_threshold
             if best_score < match_threshold + 0.1:
                 best_type = "low_confidence"
@@ -509,7 +523,7 @@ def match_clause_blocks(
             if best_rc is not None and best_score < match_threshold:
                 lc_no = (lc.clause_no or "").strip()
                 rc_no = (best_rc.clause_no or "").strip()
-                if _is_weak_no(lc_no) and best_breakdown.get("context_reason") == "weak_context_downgraded":
+                if _is_local_repeated_no(lc_no) and best_breakdown.get("context_reason") == "weak_context_downgraded":
                     context_stats["rejected"] = context_stats.get("rejected", 0) + 1
                     # 记录 rejected 详情
                     if len(context_stats["rejected_examples"]) < 20:
@@ -540,7 +554,7 @@ def match_clause_blocks(
             ))
 
     for rc in right_clauses:
-        if rc.clause_id not in matched_right_ids:
+        if _right_key(rc) not in matched_right_keys:
             pairs.append(MatchedPair(
                 pair_id=_next_id(),
                 left_clause_id=None,
@@ -568,8 +582,43 @@ def match_clause_blocks(
         pairs, left_clauses, right_clauses, match_threshold,
     )
 
+    # 第四点五轮：附件内局部编号精确修复
+    pairs, appendix_local_stats = _match_appendix_locally(
+        pairs, left_clauses, right_clauses, match_threshold,
+    )
+
     # 第五轮：已匹配父块覆盖 missing/extra 子条款
     pairs, covered_stats = _repair_covered_by_parent(
+        pairs, left_clauses, right_clauses,
+    )
+
+    # 第六轮：同页同编号正文短块优先配对
+    pairs, local_same_no_stats = _repair_local_same_no_unmatched(
+        pairs, left_clauses, right_clauses,
+    )
+
+    # 第七轮：落单短块/续段被对侧已匹配长块覆盖
+    pairs, contained_stats = _repair_unmatched_contained_by_matched(
+        pairs, left_clauses, right_clauses,
+    )
+
+    # 第八轮：左侧 missing 子条款被右侧相邻父块/大块覆盖
+    pairs, child_parent_stats = _repair_left_child_covered_by_right_block(
+        pairs, left_clauses, right_clauses,
+    )
+
+    # 第九轮：结构标题孤立块被后续子条款覆盖
+    pairs, structure_title_stats = _repair_structure_titles(
+        pairs, left_clauses, right_clauses,
+    )
+
+    # 第十轮：剩余 missing/extra 镜像配对修复
+    pairs, mirror_stats = _repair_unmatched_mirrors(
+        pairs, left_clauses, right_clauses,
+    )
+
+    # 第十一轮：无编号 OCR 重复块去重/归并
+    pairs, duplicate_unmatched_stats = _repair_duplicate_unmatched_blocks(
         pairs, left_clauses, right_clauses,
     )
 
@@ -578,7 +627,14 @@ def match_clause_blocks(
         {"__context_stats__": context_stats},
         {"__merge_stats__": merge_stats},
         {"__weak_local_stats__": weak_local_stats},
+        {"__appendix_local_stats__": appendix_local_stats},
         {"__covered_by_parent_stats__": covered_stats},
+        {"__local_same_no_stats__": local_same_no_stats},
+        {"__contained_by_matched_stats__": contained_stats},
+        {"__child_parent_cover_stats__": child_parent_stats},
+        {"__structure_title_stats__": structure_title_stats},
+        {"__mirror_repair_stats__": mirror_stats},
+        {"__duplicate_unmatched_stats__": duplicate_unmatched_stats},
     ]
 
     logger.info(
@@ -588,7 +644,14 @@ def match_clause_blocks(
         f"新增={sum(1 for p in pairs if p.match_type=='extra_in_right')}，"
         f"父子归并={merge_stats.get('merged_count', 0)}，"
         f"弱编号局部匹配={weak_local_stats.get('matched_count', 0)}，"
-        f"父块覆盖={covered_stats.get('covered_count', 0)}"
+        f"附件局部匹配={appendix_local_stats.get('matched_count', 0)}，"
+        f"父块覆盖={covered_stats.get('covered_count', 0)}，"
+        f"同页编号修复={local_same_no_stats.get('repaired_count', 0)}，"
+        f"长块覆盖={contained_stats.get('covered_count', 0)}，"
+        f"子条款覆盖={child_parent_stats.get('covered_count', 0)}，"
+        f"结构标题归并={structure_title_stats.get('covered_count', 0)}，"
+        f"镜像配对={mirror_stats.get('repaired_count', 0)}，"
+        f"重复块归并={duplicate_unmatched_stats.get('deduped_count', 0)}"
     )
     return pairs, combined_diag
 
@@ -611,6 +674,10 @@ def _resolve_duplicate_candidates(
 
     resolution_examples: list[dict] = []
     pair_map = {p.pair_id: p for p in pairs}
+    claimed_left_by_pair: dict[str, str] = {}
+    stable_left_ids = _stable_duplicate_left_ids(pairs, left_map, right_map)
+    reserved_left_ids = _reserved_left_ids_for_near_right(left_clauses, right_clauses, pairs)
+    moved_left_ids: dict[str, dict] = {}
 
     for pair in list(pairs):
         if pair.match_type in ("extra_in_right", "missing_in_right"):
@@ -633,8 +700,19 @@ def _resolve_duplicate_candidates(
         for cand in candidates:
             base_score, mtype, breakdown = _score_pair_detailed(cand, rc)
             page_bonus = _page_proximity_score(cand, rc) * 0.15
-            combined = min(1.0, base_score + page_bonus)
+            same_parent_bonus = 0.18 if _has_same_parent_context(cand, rc) else 0.0
+            same_region_bonus = 0.08 if _safe_same_region(cand, rc) else -0.12
+            exact_page_bonus = 0.12 if (cand.page_start or 0) == (rc.page_start or 0) else 0.0
+            distance_penalty = min(0.20, abs((cand.page_start or 0) - (rc.page_start or 0)) * 0.02)
+            combined = min(
+                1.0,
+                base_score + page_bonus + same_parent_bonus + same_region_bonus + exact_page_bonus - distance_penalty,
+            )
             breakdown["page_bonus"] = round(page_bonus, 4)
+            breakdown["same_parent_bonus"] = round(same_parent_bonus, 4)
+            breakdown["same_region_bonus"] = round(same_region_bonus, 4)
+            breakdown["exact_page_bonus"] = round(exact_page_bonus, 4)
+            breakdown["distance_penalty"] = round(distance_penalty, 4)
             breakdown["combined_with_page"] = round(combined, 4)
             scored.append((combined, cand, breakdown))
 
@@ -642,12 +720,52 @@ def _resolve_duplicate_candidates(
         best_score, best_cand, best_breakdown = scored[0]
 
         if best_cand.clause_id != lc.clause_id and best_score > 0:
+            if best_cand.clause_id in stable_left_ids:
+                continue
+            if lc.clause_id in reserved_left_ids and best_cand.clause_id != lc.clause_id:
+                continue
+
             current_score, _, current_breakdown = _score_pair_detailed(lc, rc)
             current_breakdown["page_bonus"] = round(_page_proximity_score(lc, rc) * 0.15, 4)
-            current_combined = current_score + current_breakdown["page_bonus"]
+            current_breakdown["same_parent_bonus"] = round(0.18 if _has_same_parent_context(lc, rc) else 0.0, 4)
+            current_breakdown["same_region_bonus"] = round(0.08 if _safe_same_region(lc, rc) else -0.12, 4)
+            current_breakdown["exact_page_bonus"] = round(0.12 if (lc.page_start or 0) == (rc.page_start or 0) else 0.0, 4)
+            current_breakdown["distance_penalty"] = round(
+                min(0.20, abs((lc.page_start or 0) - (rc.page_start or 0)) * 0.02), 4
+            )
+            current_combined = (
+                current_score
+                + current_breakdown["page_bonus"]
+                + current_breakdown["same_parent_bonus"]
+                + current_breakdown["same_region_bonus"]
+                + current_breakdown["exact_page_bonus"]
+                - current_breakdown["distance_penalty"]
+            )
             current_breakdown["combined_with_page"] = round(current_combined, 4)
 
+            if _should_keep_current_duplicate_candidate(lc, rc, best_cand, current_combined, best_score):
+                continue
+
             if best_score - current_combined > 0.05:
+                occupying_pair = None
+                for other in pairs:
+                    if (
+                        other.pair_id != pair.pair_id
+                        and other.left_clause_id == best_cand.clause_id
+                        and other.match_type not in ("extra_in_right", "missing_in_right")
+                    ):
+                        occupying_pair = other
+                        break
+                if occupying_pair:
+                    logger.info(
+                        f"重复候选重解析跳过: {l_no} | "
+                        f"候选 {best_cand.clause_id}(p{best_cand.page_start}) "
+                        f"已被 {occupying_pair.pair_id} 占用"
+                    )
+                    continue
+                if best_cand.clause_id in claimed_left_by_pair:
+                    continue
+                claimed_left_by_pair[best_cand.clause_id] = pair.pair_id
                 logger.info(
                     f"重复候选重解析: {l_no} | "
                     f"原选 {lc.clause_id}(p{lc.page_start}) score={current_combined:.3f} "
@@ -677,9 +795,147 @@ def _resolve_duplicate_candidates(
                     match_confidence=new_match_conf,
                     need_human_review=best_score < high_confidence_threshold,
                 )
+                moved_left_ids[lc.clause_id] = {
+                    "replaced_in_pair": pair.pair_id,
+                    "target_right_clause_id": pair.right_clause_id,
+                    "reason": "duplicate_candidate_reassigned",
+                }
 
     updated_pairs = [pair_map.get(p.pair_id, p) for p in pairs]
+    existing_missing_left_ids = {
+        p.left_clause_id for p in updated_pairs
+        if p.match_type == "missing_in_right" and p.left_clause_id
+    }
+    max_pair_no = _max_pair_number(updated_pairs)
+    for left_id, info in moved_left_ids.items():
+        if left_id in existing_missing_left_ids:
+            continue
+        max_pair_no += 1
+        updated_pairs.append(MatchedPair(
+            pair_id=f"pair_{max_pair_no:03d}",
+            left_clause_id=left_id,
+            right_clause_id=None,
+            match_type="missing_in_right",
+            match_score=0.0,
+            match_confidence=0.0,
+            need_human_review=True,
+        ))
+        resolution_examples.append({
+            "released_left_clause_id": left_id,
+            "released_left_clause_no": getattr(left_map.get(left_id), "clause_no", None),
+            "released_left_page": getattr(left_map.get(left_id), "page_start", None),
+            **info,
+        })
     return updated_pairs, resolution_examples
+
+
+def _max_pair_number(pairs: list[MatchedPair]) -> int:
+    max_no = 0
+    for pair in pairs:
+        m = re.search(r"(\d+)$", pair.pair_id or "")
+        if m:
+            max_no = max(max_no, int(m.group(1)))
+    return max_no
+
+
+def _stable_duplicate_left_ids(
+    pairs: list[MatchedPair],
+    left_map: dict[str, ClauseBlock],
+    right_map: dict[str, ClauseBlock],
+) -> set[str]:
+    """左侧条款已经与同页/近页同编号右侧条款稳定配对时，禁止被其他右侧重复编号抢走。"""
+    stable: set[str] = set()
+    for pair in pairs:
+        if pair.match_type in ("missing_in_right", "extra_in_right"):
+            continue
+        lc = left_map.get(pair.left_clause_id or "")
+        rc = right_map.get(pair.right_clause_id or "")
+        if not lc or not rc:
+            continue
+        if not _same_clause_no(lc.clause_no or "", rc.clause_no or ""):
+            continue
+        if not _page_near_ranges(lc, rc, threshold=1):
+            continue
+        if _safe_same_region(lc, rc) or _has_same_parent_context(lc, rc):
+            stable.add(lc.clause_id)
+            continue
+        text_score = similarity((lc.text or "")[:500], (rc.text or "")[:500])
+        coverage, _ = _mutual_visible_coverage_score(lc, rc)
+        if max(text_score, coverage) >= 0.62:
+            stable.add(lc.clause_id)
+    return stable
+
+
+def _reserved_left_ids_for_near_right(
+    left_clauses: list[ClauseBlock],
+    right_clauses: list[ClauseBlock],
+    pairs: list[MatchedPair],
+) -> set[str]:
+    """
+    若左侧重复编号条款与某个同页/近页右侧同编号条款明显对应，则该左侧条款保留给
+    近页目标，不能被远页重复编号重解析抢走。
+    """
+    matched_right_ids = {
+        p.right_clause_id for p in pairs
+        if p.right_clause_id and p.match_type not in ("missing_in_right", "extra_in_right")
+    }
+    reserved: set[str] = set()
+    for lc in left_clauses:
+        l_no = _canonical_clause_no(lc.clause_no or "")
+        if not l_no:
+            continue
+        for rc in right_clauses:
+            if rc.clause_id in matched_right_ids:
+                continue
+            if not _same_clause_no(l_no, rc.clause_no or ""):
+                continue
+            if not _page_near_ranges(lc, rc, threshold=1):
+                continue
+            if not _safe_same_region(lc, rc) and not _has_same_parent_context(lc, rc):
+                continue
+            text_score = similarity((lc.text or "")[:500], (rc.text or "")[:500])
+            coverage, _ = _mutual_visible_coverage_score(lc, rc)
+            if max(text_score, coverage) >= 0.55:
+                reserved.add(lc.clause_id)
+                break
+    return reserved
+
+
+def _should_keep_current_duplicate_candidate(
+    current: ClauseBlock,
+    target: ClauseBlock,
+    challenger: ClauseBlock,
+    current_score: float,
+    challenger_score: float,
+) -> bool:
+    """
+    重复编号重解析的硬保护。
+
+    若当前候选与目标同页/近页、同编号且上下文一致，跨页候选不能只凭轻微分数优势
+    抢走它。典型问题是同一个 34.1 在多页出现，p21 的右侧 34.1 不应被 p28 的
+    左侧 34.1 替换。
+    """
+    if not _same_clause_no(current.clause_no or "", target.clause_no or ""):
+        return False
+
+    current_page_gap = abs((current.page_start or 0) - (target.page_start or 0))
+    challenger_page_gap = abs((challenger.page_start or 0) - (target.page_start or 0))
+    if current_page_gap > 1:
+        return False
+    if challenger_page_gap <= current_page_gap:
+        return False
+
+    if not (_safe_same_region(current, target) or _has_same_parent_context(current, target)):
+        return False
+
+    current_text = normalize_for_compare(current.text or "")
+    target_text = normalize_for_compare(target.text or "")
+    text_score = similarity(current_text[:500], target_text[:500])
+    coverage, _ = _mutual_visible_coverage_score(current, target)
+
+    if max(text_score, coverage) >= 0.58:
+        return challenger_score - current_score <= 0.18
+    return challenger_score - current_score <= 0.08
 
 
 logger = logging.getLogger("pdf_compare")
@@ -932,7 +1188,7 @@ def _match_weak_locally(
     weak_missing = {}
     for pid, p in missing_pairs.items():
         lc = left_map.get(p.left_clause_id)
-        if lc and _is_weak_no(lc.clause_no or ""):
+        if lc and _is_local_repeated_no(lc.clause_no or ""):
             weak_missing[pid] = p
 
     if not weak_missing:
@@ -958,6 +1214,8 @@ def _match_weak_locally(
             continue
 
         l_ppath = tuple(_parent_path(lc))
+        if not l_ppath:
+            continue
         candidates_ids = extra_by_parent.get(l_ppath, [])
         if not candidates_ids:
             continue
@@ -1033,6 +1291,133 @@ def _match_weak_locally(
         logger.info(f"弱编号局部匹配: {stats['matched_count']} 对")
 
     return new_pairs, stats
+
+
+def _match_appendix_locally(
+    pairs: list[MatchedPair],
+    left_clauses: list[ClauseBlock],
+    right_clauses: list[ClauseBlock],
+    match_threshold: float,
+) -> tuple[list[MatchedPair], dict]:
+    """
+    附件内局部编号修复。
+
+    附件正文里 1/2/3/4 这类编号高度重复，但同一附件、同页/邻页、文本高度
+    相似时应优先恢复精确配对。允许从 covered_by_parent 中释放被错误占用的右侧
+    条款，解决附件父块误吸收子条款的问题。
+    """
+    left_map = {c.clause_id: c for c in left_clauses}
+    right_map = {c.clause_id: c for c in right_clauses}
+    pair_map = {p.pair_id: p for p in pairs}
+
+    missing_pairs = [
+        p for p in pairs
+        if p.match_type == "missing_in_right" and p.left_clause_id
+    ]
+    used_right = {
+        p.right_clause_id: p
+        for p in pairs
+        if p.right_clause_id and p.match_type not in ("extra_in_right", "missing_in_right")
+    }
+    extra_pairs = {
+        p.right_clause_id: p
+        for p in pairs
+        if p.right_clause_id and p.match_type == "extra_in_right"
+    }
+
+    stats = {"matched_count": 0, "examples": []}
+    absorbed_pair_ids: set[str] = set()
+
+    for mp in missing_pairs:
+        lc = left_map.get(mp.left_clause_id or "")
+        if not lc or not _is_appendix_local_clause(lc):
+            continue
+
+        best_rc = None
+        best_pair = None
+        best_score = 0.0
+        for rc in right_clauses:
+            if not _is_appendix_local_clause(rc):
+                continue
+            ok, score, reason = _is_appendix_local_match(lc, rc)
+            if not ok or score <= best_score:
+                continue
+            occupying = used_right.get(rc.clause_id)
+            if occupying and occupying.match_type not in ("covered_by_parent", "repaired_unmatched_pair"):
+                continue
+            best_rc = rc
+            best_pair = occupying or extra_pairs.get(rc.clause_id)
+            best_score = score
+
+        if not best_rc or best_score < match_threshold:
+            continue
+
+        pair_map[mp.pair_id] = MatchedPair(
+            pair_id=mp.pair_id,
+            left_clause_id=lc.clause_id,
+            right_clause_id=best_rc.clause_id,
+            match_type="appendix_local_match",
+            match_score=round(best_score, 4),
+            match_confidence=_score_to_confidence(best_score),
+            need_human_review=best_score < 0.90,
+        )
+
+        if best_pair and best_pair.pair_id != mp.pair_id:
+            pair_map[best_pair.pair_id] = MatchedPair(
+                pair_id=best_pair.pair_id,
+                left_clause_id=best_pair.left_clause_id,
+                right_clause_id=best_pair.right_clause_id,
+                match_type="__absorbed__",
+                match_score=0.0,
+                match_confidence=0.0,
+                need_human_review=False,
+            )
+            absorbed_pair_ids.add(best_pair.pair_id)
+
+        stats["matched_count"] += 1
+        if len(stats["examples"]) < 20:
+            stats["examples"].append({
+                "left_clause_id": lc.clause_id,
+                "right_clause_id": best_rc.clause_id,
+                "left_clause_no": lc.clause_no,
+                "right_clause_no": best_rc.clause_no,
+                "left_page": lc.page_start,
+                "right_page": best_rc.page_start,
+                "score": round(best_score, 4),
+                "left_text_preview": (lc.text or "")[:80],
+                "right_text_preview": (best_rc.text or "")[:80],
+            })
+
+    new_pairs = [
+        pair_map.get(p.pair_id, p)
+        for p in pairs
+        if pair_map.get(p.pair_id, p).match_type != "__absorbed__"
+    ]
+    if stats["matched_count"]:
+        logger.info(f"附件内局部匹配: {stats['matched_count']} 对")
+    return new_pairs, stats
+
+
+def _is_appendix_local_clause(clause: ClauseBlock) -> bool:
+    role = getattr(clause, "block_role", None) or ""
+    path = _effective_path(getattr(clause, "clause_path", []) or [])
+    in_appendix = any(str(item).startswith("附件") for item in path)
+    return in_appendix or role in ("appendix_body", "table")
+
+
+def _is_appendix_local_match(lc: ClauseBlock, rc: ClauseBlock) -> tuple[bool, float, str]:
+    if not _page_near_ranges(lc, rc, threshold=1):
+        return False, 0.0, "far_page"
+    if not _same_clause_no(lc.clause_no or "", rc.clause_no or ""):
+        return False, 0.0, "different_no"
+    if not _safe_same_region(lc, rc):
+        return False, 0.0, "different_region"
+    text_score = similarity(lc.text or "", rc.text or "")
+    coverage, coverage_reason = _mutual_visible_coverage_score(lc, rc)
+    score = max(text_score, coverage)
+    if score >= 0.82:
+        return True, min(0.95, score), coverage_reason
+    return False, score, "low_similarity"
 
 
 def _repair_covered_by_parent(
@@ -1159,6 +1544,780 @@ def _repair_covered_by_parent(
     return new_pairs, stats
 
 
+def _repair_unmatched_mirrors(
+    pairs: list[MatchedPair],
+    left_clauses: list[ClauseBlock],
+    right_clauses: list[ClauseBlock],
+) -> tuple[list[MatchedPair], dict]:
+    """
+    保守修复剩余 missing/extra 镜像项。
+
+    只在“同编号/近页/同区域/文本高度相似或可见文本覆盖”同时成立时，把一对
+    missing_in_right + extra_in_right 合并为 repaired_unmatched_pair。它不会参与
+    全局竞争，只处理已经落单的项，避免重新制造弱编号错配。
+    """
+    left_map = {c.clause_id: c for c in left_clauses}
+    right_map = {c.clause_id: c for c in right_clauses}
+    pair_map = {p.pair_id: p for p in pairs}
+
+    missing_pairs = [
+        p for p in pairs
+        if p.match_type == "missing_in_right" and p.left_clause_id
+    ]
+    extra_pairs = [
+        p for p in pairs
+        if p.match_type == "extra_in_right" and p.right_clause_id
+    ]
+
+    stats = {"repaired_count": 0, "examples": []}
+    absorbed_extra_pair_ids: set[str] = set()
+    absorbed_right_ids: set[str] = set()
+
+    for mp in missing_pairs:
+        lc = left_map.get(mp.left_clause_id or "")
+        if not lc or _is_non_body_signature_block(lc):
+            continue
+
+        best_ep: MatchedPair | None = None
+        best_rc: ClauseBlock | None = None
+        best_score = 0.0
+        best_reason = ""
+
+        for ep in extra_pairs:
+            if ep.pair_id in absorbed_extra_pair_ids or ep.right_clause_id in absorbed_right_ids:
+                continue
+            rc = right_map.get(ep.right_clause_id or "")
+            if not rc or _is_non_body_signature_block(rc):
+                continue
+
+            ok, score, reason = _is_repairable_unmatched_pair(lc, rc)
+            if ok and score > best_score:
+                best_ep = ep
+                best_rc = rc
+                best_score = score
+                best_reason = reason
+
+        if not best_ep or not best_rc:
+            continue
+
+        absorbed_extra_pair_ids.add(best_ep.pair_id)
+        absorbed_right_ids.add(best_rc.clause_id)
+        pair_map[mp.pair_id] = MatchedPair(
+            pair_id=mp.pair_id,
+            left_clause_id=lc.clause_id,
+            right_clause_id=best_rc.clause_id,
+            match_type="repaired_unmatched_pair",
+            match_score=round(best_score, 4),
+            match_confidence=min(0.85, _score_to_confidence(best_score)),
+            need_human_review=True,
+        )
+        pair_map[best_ep.pair_id] = MatchedPair(
+            pair_id=best_ep.pair_id,
+            left_clause_id=None,
+            right_clause_id=best_rc.clause_id,
+            match_type="__absorbed__",
+            match_score=0.0,
+            match_confidence=0.0,
+            need_human_review=False,
+        )
+
+        stats["repaired_count"] += 1
+        if len(stats["examples"]) < 20:
+            stats["examples"].append({
+                "missing_pair_id": mp.pair_id,
+                "extra_pair_id": best_ep.pair_id,
+                "left_clause_id": lc.clause_id,
+                "right_clause_id": best_rc.clause_id,
+                "left_clause_no": lc.clause_no,
+                "right_clause_no": best_rc.clause_no,
+                "left_page": lc.page_start,
+                "right_page": best_rc.page_start,
+                "score": round(best_score, 4),
+                "reason": best_reason,
+                "left_text_preview": (lc.text or "")[:80],
+                "right_text_preview": (best_rc.text or "")[:80],
+            })
+
+    new_pairs = [
+        pair_map.get(p.pair_id, p)
+        for p in pairs
+        if pair_map.get(p.pair_id, p).match_type != "__absorbed__"
+    ]
+
+    if stats["repaired_count"]:
+        logger.info(f"镜像缺失/新增配对修复: {stats['repaired_count']} 对")
+    return new_pairs, stats
+
+
+def _repair_left_child_covered_by_right_block(
+    pairs: list[MatchedPair],
+    left_clauses: list[ClauseBlock],
+    right_clauses: list[ClauseBlock],
+) -> tuple[list[MatchedPair], dict]:
+    """左侧 missing 子条款内容被右侧相邻父块/大块覆盖时，归并为 covered_by_parent。"""
+    left_map = {c.clause_id: c for c in left_clauses}
+    pair_map = {p.pair_id: p for p in pairs}
+    missing_pairs = [
+        p for p in pairs
+        if p.match_type == "missing_in_right" and p.left_clause_id
+    ]
+    stats = {"covered_count": 0, "examples": []}
+
+    for mp in missing_pairs:
+        child = left_map.get(mp.left_clause_id or "")
+        if not child or _is_local_repeated_no(child.clause_no or ""):
+            continue
+        best_parent = None
+        best_score = 0.0
+        best_reason = ""
+        for rc in right_clauses:
+            ok, score, reason = _is_left_child_covered_by_right_block(child, rc)
+            if ok and score > best_score:
+                best_parent = rc
+                best_score = score
+                best_reason = reason
+        if not best_parent:
+            continue
+        pair_map[mp.pair_id] = MatchedPair(
+            pair_id=mp.pair_id,
+            left_clause_id=child.clause_id,
+            right_clause_id=best_parent.clause_id,
+            match_type="covered_by_parent",
+            match_score=round(best_score, 4),
+            match_confidence=min(0.85, _score_to_confidence(best_score)),
+            need_human_review=True,
+        )
+        stats["covered_count"] += 1
+        if len(stats["examples"]) < 20:
+            stats["examples"].append({
+                "pair_id": mp.pair_id,
+                "left_clause_id": child.clause_id,
+                "left_clause_no": child.clause_no,
+                "left_page": child.page_start,
+                "right_clause_id": best_parent.clause_id,
+                "right_clause_no": best_parent.clause_no,
+                "right_page": best_parent.page_start,
+                "score": round(best_score, 4),
+                "reason": best_reason,
+                "left_text_preview": (child.text or "")[:100],
+                "right_text_preview": (best_parent.text or "")[:140],
+            })
+
+    new_pairs = [pair_map.get(p.pair_id, p) for p in pairs]
+    if stats["covered_count"]:
+        logger.info(f"左子条款被右父块覆盖修复: {stats['covered_count']} 条")
+    return new_pairs, stats
+
+
+def _is_left_child_covered_by_right_block(child: ClauseBlock, right_block: ClauseBlock) -> tuple[bool, float, str]:
+    if not _page_near_ranges(child, right_block, threshold=1):
+        return False, 0.0, "far_page"
+    if _is_non_body_signature_block(right_block):
+        return False, 0.0, "signature_block"
+    if not _safe_same_region(child, right_block):
+        return False, 0.0, "different_region"
+
+    child_text = _body_text_for_compare(child.text or "")
+    parent_text = _body_text_for_compare(right_block.text or "")
+    if not child_text or not parent_text:
+        return False, 0.0, "empty_text"
+
+    child_no = _canonical_clause_no(child.clause_no or "")
+    right_no = _canonical_clause_no(right_block.clause_no or "")
+    child_parent = _canonical_clause_no(getattr(child, "parent_no", None) or get_parent_clause_no(child_no) or "")
+    right_parent = _canonical_clause_no(getattr(right_block, "parent_no", None) or get_parent_clause_no(right_no) or "")
+
+    relation = 0.0
+    relation_reason = ""
+    if child_parent and right_no == child_parent:
+        relation, relation_reason = 0.95, "right_is_direct_parent"
+    elif child_parent and right_parent == child_parent:
+        relation, relation_reason = 0.88, "same_parent"
+    elif right_no and child_no.startswith(right_no + "."):
+        relation, relation_reason = 0.90, "right_decimal_parent"
+    elif child_no and child_no in parent_text:
+        relation, relation_reason = 0.82, "child_no_in_right_text"
+    elif child_parent and child_parent in parent_text:
+        relation, relation_reason = 0.78, "parent_no_in_right_text"
+
+    if relation <= 0:
+        return False, 0.0, "no_parent_relation"
+
+    coverage, coverage_reason = _text_coverage_score(child, right_block)
+    if coverage <= 0:
+        return False, 0.0, coverage_reason
+    score = min(0.92, relation * 0.35 + coverage * 0.65)
+    if score < 0.72:
+        return False, score, "below_threshold"
+    return True, score, f"{relation_reason}+{coverage_reason}"
+
+
+def _repair_structure_titles(
+    pairs: list[MatchedPair],
+    left_clauses: list[ClauseBlock],
+    right_clauses: list[ClauseBlock],
+) -> tuple[list[MatchedPair], dict]:
+    """纯结构标题未被右侧独立切出时，归并到右侧后续子条款。"""
+    left_map = {c.clause_id: c for c in left_clauses}
+    pair_map = {p.pair_id: p for p in pairs}
+    missing_pairs = [
+        p for p in pairs
+        if p.match_type == "missing_in_right" and p.left_clause_id
+    ]
+    stats = {"covered_count": 0, "examples": []}
+
+    for mp in missing_pairs:
+        title = left_map.get(mp.left_clause_id or "")
+        if not title or not _is_structure_title_candidate(title):
+            continue
+        best = _find_right_child_for_structure_title(title, right_clauses)
+        if not best:
+            continue
+        pair_map[mp.pair_id] = MatchedPair(
+            pair_id=mp.pair_id,
+            left_clause_id=title.clause_id,
+            right_clause_id=best.clause_id,
+            match_type="covered_by_parent",
+            match_score=0.82,
+            match_confidence=0.85,
+            need_human_review=True,
+        )
+        stats["covered_count"] += 1
+        if len(stats["examples"]) < 10:
+            stats["examples"].append({
+                "pair_id": mp.pair_id,
+                "left_clause_id": title.clause_id,
+                "left_clause_no": title.clause_no,
+                "left_page": title.page_start,
+                "right_clause_id": best.clause_id,
+                "right_clause_no": best.clause_no,
+                "right_page": best.page_start,
+                "left_text_preview": (title.text or "")[:80],
+                "right_text_preview": (best.text or "")[:120],
+            })
+
+    new_pairs = [pair_map.get(p.pair_id, p) for p in pairs]
+    if stats["covered_count"]:
+        logger.info(f"结构标题归并: {stats['covered_count']} 条")
+    return new_pairs, stats
+
+
+def _is_structure_title_candidate(clause: ClauseBlock) -> bool:
+    text = _body_text_for_compare(clause.text or "")
+    no = _canonical_clause_no(clause.clause_no or "")
+    if not text or len(text) > 80:
+        return False
+    if re.match(r"^第[一二三四五六七八九十百]+部分$", no):
+        return True
+    if re.match(r"^\d{1,2}$", no) and len(text) <= 40:
+        return True
+    return False
+
+
+def _find_right_child_for_structure_title(title: ClauseBlock, right_clauses: list[ClauseBlock]) -> ClauseBlock | None:
+    no = _canonical_clause_no(title.clause_no or "")
+    title_text = _body_text_for_compare(title.text or "")
+    best = None
+    best_score = 0.0
+    for rc in right_clauses:
+        if not _page_near_ranges(title, rc, threshold=2):
+            continue
+        if _is_non_body_signature_block(rc):
+            continue
+        r_no = _canonical_clause_no(rc.clause_no or "")
+        r_parent = _canonical_clause_no(getattr(rc, "parent_no", None) or get_parent_clause_no(r_no) or "")
+        r_text = _body_text_for_compare(rc.text or "")
+        score = 0.0
+        if no and r_parent == no:
+            score = 0.90
+        elif no and r_no.startswith(no + "."):
+            score = 0.88
+        elif title_text and title_text in r_text:
+            score = 0.84
+        elif no and no in r_text:
+            score = 0.78
+        if score > best_score:
+            best = rc
+            best_score = score
+    return best if best_score >= 0.78 else None
+
+
+def _repair_local_same_no_unmatched(
+    pairs: list[MatchedPair],
+    left_clauses: list[ClauseBlock],
+    right_clauses: list[ClauseBlock],
+) -> tuple[list[MatchedPair], dict]:
+    """优先修复同页/近页、同编号的正文落单块。"""
+    left_map = {c.clause_id: c for c in left_clauses}
+    right_map = {c.clause_id: c for c in right_clauses}
+    pair_map = {p.pair_id: p for p in pairs}
+    missing_pairs = [
+        p for p in pairs
+        if p.match_type == "missing_in_right" and p.left_clause_id
+    ]
+    extra_pairs = [
+        p for p in pairs
+        if p.match_type == "extra_in_right" and p.right_clause_id
+    ]
+    absorbed_extra_pair_ids: set[str] = set()
+    stats = {"repaired_count": 0, "examples": []}
+
+    for mp in missing_pairs:
+        lc = left_map.get(mp.left_clause_id or "")
+        if not lc or _is_non_body_signature_block(lc):
+            continue
+        best_ep = None
+        best_rc = None
+        best_score = 0.0
+        best_reason = ""
+        for ep in extra_pairs:
+            if ep.pair_id in absorbed_extra_pair_ids:
+                continue
+            rc = right_map.get(ep.right_clause_id or "")
+            if not rc or _is_non_body_signature_block(rc):
+                continue
+            ok, score, reason = _is_local_same_no_match(lc, rc)
+            if ok and score > best_score:
+                best_ep = ep
+                best_rc = rc
+                best_score = score
+                best_reason = reason
+
+        if not best_ep or not best_rc:
+            continue
+
+        absorbed_extra_pair_ids.add(best_ep.pair_id)
+        pair_map[mp.pair_id] = MatchedPair(
+            pair_id=mp.pair_id,
+            left_clause_id=lc.clause_id,
+            right_clause_id=best_rc.clause_id,
+            match_type="repaired_unmatched_pair",
+            match_score=round(best_score, 4),
+            match_confidence=min(0.85, _score_to_confidence(best_score)),
+            need_human_review=True,
+        )
+        pair_map[best_ep.pair_id] = MatchedPair(
+            pair_id=best_ep.pair_id,
+            left_clause_id=None,
+            right_clause_id=best_rc.clause_id,
+            match_type="__absorbed__",
+            match_score=0.0,
+            match_confidence=0.0,
+            need_human_review=False,
+        )
+
+        stats["repaired_count"] += 1
+        if len(stats["examples"]) < 10:
+            stats["examples"].append({
+                "missing_pair_id": mp.pair_id,
+                "extra_pair_id": best_ep.pair_id,
+                "left_clause_id": lc.clause_id,
+                "right_clause_id": best_rc.clause_id,
+                "left_clause_no": lc.clause_no,
+                "right_clause_no": best_rc.clause_no,
+                "left_page": lc.page_start,
+                "right_page": best_rc.page_start,
+                "score": round(best_score, 4),
+                "reason": best_reason,
+                "left_text_preview": (lc.text or "")[:100],
+                "right_text_preview": (best_rc.text or "")[:100],
+            })
+
+    new_pairs = [
+        pair_map.get(p.pair_id, p)
+        for p in pairs
+        if pair_map.get(p.pair_id, p).match_type != "__absorbed__"
+    ]
+    if stats["repaired_count"]:
+        logger.info(f"同页同编号落单修复: {stats['repaired_count']} 对")
+    return new_pairs, stats
+
+
+def _is_local_same_no_match(lc: ClauseBlock, rc: ClauseBlock) -> tuple[bool, float, str]:
+    if not _same_clause_no(lc.clause_no or "", rc.clause_no or ""):
+        return False, 0.0, "different_no"
+    if not _page_near_ranges(lc, rc, threshold=1):
+        return False, 0.0, "far_page"
+    if not _safe_same_region(lc, rc):
+        return False, 0.0, "different_region"
+
+    l_text = _body_text_for_compare(lc.text or "")
+    r_text = _body_text_for_compare(rc.text or "")
+    if not l_text or not r_text:
+        return False, 0.0, "empty_body_text"
+
+    text_sim = similarity(l_text[:500], r_text[:500])
+    short, long = (l_text, r_text) if len(l_text) <= len(r_text) else (r_text, l_text)
+    contained = len(short) >= 18 and short in long
+    probe = _core_probe(short)
+    probe_contained = len(probe) >= 16 and probe in long
+
+    if contained:
+        return True, 0.90, "same_no_body_contained"
+    if probe_contained:
+        return True, 0.86, "same_no_core_body_contained"
+    if text_sim >= 0.72:
+        return True, min(0.86, text_sim), "same_no_body_similarity"
+    return False, text_sim, "low_similarity"
+
+
+def _repair_duplicate_unmatched_blocks(
+    pairs: list[MatchedPair],
+    left_clauses: list[ClauseBlock],
+    right_clauses: list[ClauseBlock],
+) -> tuple[list[MatchedPair], dict]:
+    """同侧同页同文本的无编号 OCR 块只保留一条复核项，其余归并。"""
+    left_map = {c.clause_id: c for c in left_clauses}
+    right_map = {c.clause_id: c for c in right_clauses}
+    pair_map = {p.pair_id: p for p in pairs}
+    stats = {"deduped_count": 0, "examples": []}
+    seen: dict[tuple, MatchedPair] = {}
+
+    for pair in pairs:
+        if pair.match_type == "extra_in_right" and pair.right_clause_id:
+            side = "right"
+            clause = right_map.get(pair.right_clause_id)
+        elif pair.match_type == "missing_in_right" and pair.left_clause_id:
+            side = "left"
+            clause = left_map.get(pair.left_clause_id)
+        else:
+            continue
+        if not clause or (clause.clause_no or "").strip():
+            continue
+        fp = _text_fingerprint(clause.text or "", limit=200)
+        if not fp:
+            continue
+        key = (side, clause.page_start, fp)
+        first = seen.get(key)
+        if not first:
+            seen[key] = pair
+            continue
+        if pair.pair_id == first.pair_id:
+            continue
+
+        if pair.match_type == "extra_in_right":
+            pair_map[pair.pair_id] = MatchedPair(
+                pair_id=pair.pair_id,
+                left_clause_id=first.left_clause_id,
+                right_clause_id=pair.right_clause_id,
+                match_type="covered_by_parent",
+                match_score=0.90,
+                match_confidence=0.85,
+                need_human_review=True,
+            )
+        else:
+            pair_map[pair.pair_id] = MatchedPair(
+                pair_id=pair.pair_id,
+                left_clause_id=pair.left_clause_id,
+                right_clause_id=first.right_clause_id,
+                match_type="covered_by_parent",
+                match_score=0.90,
+                match_confidence=0.85,
+                need_human_review=True,
+            )
+        stats["deduped_count"] += 1
+        if len(stats["examples"]) < 10:
+            stats["examples"].append({
+                "pair_id": pair.pair_id,
+                "kept_pair_id": first.pair_id,
+                "side": side,
+                "page": clause.page_start,
+                "text_preview": (clause.text or "")[:100],
+            })
+
+    new_pairs = [pair_map.get(p.pair_id, p) for p in pairs]
+    if stats["deduped_count"]:
+        logger.info(f"重复无编号块归并: {stats['deduped_count']} 条")
+    return new_pairs, stats
+
+
+def _is_non_body_signature_block(clause: ClauseBlock) -> bool:
+    """签署/盖章信息不是正文条款补救匹配候选，但仍保留给输出层复核。"""
+    role = (getattr(clause, "block_role", None) or "").strip()
+    text = (getattr(clause, "text", "") or "").strip()
+    no = (getattr(clause, "clause_no", None) or "").strip()
+    norm = normalize_for_compare(text)
+    if role == "signature":
+        return True
+    if no:
+        return False
+    signature_hits = sum(
+        1 for kw in (
+            "本页为签署页", "发包人盖章", "承包人盖章", "发包人：", "承包人：",
+            "发包人:", "承包人:", "法定代表人", "授权代表", "纳税人身份",
+            "开户银行", "账号：", "账号:",
+        )
+        if kw in text
+    )
+    if signature_hits >= 2:
+        return True
+    compact_hits = sum(1 for kw in ("发包人", "承包人", "盖章", "法定代表人", "授权代表") if kw in norm)
+    return compact_hits >= 3 and len(norm) <= 300
+
+
+def _repair_unmatched_contained_by_matched(
+    pairs: list[MatchedPair],
+    left_clauses: list[ClauseBlock],
+    right_clauses: list[ClauseBlock],
+) -> tuple[list[MatchedPair], dict]:
+    """
+    修复落单条款已被对侧已匹配长块覆盖的情况。
+
+    与 _repair_covered_by_parent 不同，这里不要求明确父子编号关系，专门处理
+    OCR/文本切分粒度不同造成的短标题、续段、局部条款落单。
+    """
+    left_map = {c.clause_id: c for c in left_clauses}
+    right_map = {c.clause_id: c for c in right_clauses}
+    pair_map = {p.pair_id: p for p in pairs}
+
+    matched_pairs = [
+        p for p in pairs
+        if p.match_type not in ("missing_in_right", "extra_in_right")
+        and p.left_clause_id and p.right_clause_id
+    ]
+    missing_pairs = [
+        p for p in pairs
+        if p.match_type == "missing_in_right" and p.left_clause_id
+    ]
+    extra_pairs = [
+        p for p in pairs
+        if p.match_type == "extra_in_right" and p.right_clause_id
+    ]
+
+    stats = {"covered_count": 0, "missing_covered": 0, "extra_covered": 0, "examples": []}
+
+    def _record(direction: str, child: ClauseBlock, parent: ClauseBlock, pair: MatchedPair, score: float, reason: str) -> None:
+        stats["covered_count"] += 1
+        if direction == "missing_left_contained_by_right":
+            stats["missing_covered"] += 1
+        else:
+            stats["extra_covered"] += 1
+        if len(stats["examples"]) < 20:
+            stats["examples"].append({
+                "direction": direction,
+                "pair_id": pair.pair_id,
+                "child_clause_id": child.clause_id,
+                "child_clause_no": child.clause_no,
+                "child_page": child.page_start,
+                "parent_clause_id": parent.clause_id,
+                "parent_clause_no": parent.clause_no,
+                "parent_page": parent.page_start,
+                "score": round(score, 4),
+                "reason": reason,
+                "child_text_preview": (child.text or "")[:100],
+                "parent_text_preview": (parent.text or "")[:100],
+            })
+
+    for mp in missing_pairs:
+        child = left_map.get(mp.left_clause_id or "")
+        if not child:
+            continue
+        best_parent = None
+        best_score = 0.0
+        best_reason = ""
+        for matched in matched_pairs:
+            parent = right_map.get(matched.right_clause_id or "")
+            sibling = left_map.get(matched.left_clause_id or "")
+            if not parent or not sibling:
+                continue
+            ok, score, reason = _is_unmatched_contained_by_matched(child, parent, sibling)
+            if ok and score > best_score:
+                best_parent = parent
+                best_score = score
+                best_reason = reason
+        if best_parent:
+            pair_map[mp.pair_id] = MatchedPair(
+                pair_id=mp.pair_id,
+                left_clause_id=child.clause_id,
+                right_clause_id=best_parent.clause_id,
+                match_type="covered_by_parent",
+                match_score=round(best_score, 4),
+                match_confidence=min(0.85, _score_to_confidence(best_score)),
+                need_human_review=True,
+            )
+            _record("missing_left_contained_by_right", child, best_parent, mp, best_score, best_reason)
+
+    for ep in extra_pairs:
+        child = right_map.get(ep.right_clause_id or "")
+        if not child:
+            continue
+        best_parent = None
+        best_score = 0.0
+        best_reason = ""
+        for matched in matched_pairs:
+            parent = left_map.get(matched.left_clause_id or "")
+            sibling = right_map.get(matched.right_clause_id or "")
+            if not parent or not sibling:
+                continue
+            ok, score, reason = _is_unmatched_contained_by_matched(child, parent, sibling)
+            if ok and score > best_score:
+                best_parent = parent
+                best_score = score
+                best_reason = reason
+        if best_parent:
+            pair_map[ep.pair_id] = MatchedPair(
+                pair_id=ep.pair_id,
+                left_clause_id=best_parent.clause_id,
+                right_clause_id=child.clause_id,
+                match_type="covered_by_parent",
+                match_score=round(best_score, 4),
+                match_confidence=min(0.85, _score_to_confidence(best_score)),
+                need_human_review=True,
+            )
+            _record("extra_right_contained_by_left", child, best_parent, ep, best_score, best_reason)
+
+    new_pairs = [pair_map.get(p.pair_id, p) for p in pairs]
+    if stats["covered_count"]:
+        logger.info(
+            f"长块覆盖修复: {stats['covered_count']} 条 "
+            f"(missing={stats['missing_covered']} extra={stats['extra_covered']})"
+        )
+    return new_pairs, stats
+
+
+def _is_unmatched_contained_by_matched(
+    child: ClauseBlock,
+    parent: ClauseBlock,
+    sibling: ClauseBlock,
+) -> tuple[bool, float, str]:
+    if not _page_near_ranges(child, parent, threshold=1):
+        return False, 0.0, "far_page"
+    if not _safe_same_region(child, parent):
+        return False, 0.0, "different_region"
+
+    c_role = getattr(child, "block_role", None) or "unknown"
+    p_role = getattr(parent, "block_role", None) or "unknown"
+    if {c_role, p_role} == {"appendix_toc", "appendix_body"}:
+        return False, 0.0, "toc_body_mismatch"
+
+    coverage, coverage_reason = _text_coverage_score(child, parent)
+    if coverage <= 0:
+        return False, 0.0, coverage_reason
+
+    relation, relation_reason = _loose_relation_score(child, parent, sibling)
+    if relation <= 0:
+        return False, 0.0, relation_reason
+
+    score = min(0.90, coverage * 0.7 + relation * 0.3)
+    min_required = 0.70 if len(normalize_for_compare(child.text or "")) <= 120 else 0.76
+    if score < min_required:
+        return False, score, "below_threshold"
+    return True, score, f"{relation_reason}+{coverage_reason}"
+
+
+def _loose_relation_score(child: ClauseBlock, parent: ClauseBlock, sibling: ClauseBlock) -> tuple[float, str]:
+    child_text = normalize_for_compare(child.text or "")
+    parent_text = normalize_for_compare(parent.text or "")
+    sibling_text = normalize_for_compare(sibling.text or "")
+    child_title = normalize_for_compare(child.title or "")
+    c_no = _canonical_clause_no(child.clause_no or "")
+    p_no = _canonical_clause_no(parent.clause_no or "")
+    s_no = _canonical_clause_no(sibling.clause_no or "")
+
+    if not child_text or not parent_text:
+        return 0.0, "empty_text"
+
+    declared_parent = _canonical_clause_no(getattr(child, "parent_no", None) or "")
+    inferred_parent = _canonical_clause_no(get_parent_clause_no(c_no) or "")
+    if p_no and p_no in {declared_parent, inferred_parent}:
+        return 0.92, "direct_parent"
+    if s_no and s_no in {declared_parent, inferred_parent}:
+        return 0.88, "matched_sibling_parent"
+
+    if c_no and (c_no in parent_text or p_no.startswith(c_no + ".") or s_no.startswith(c_no + ".")):
+        return 0.82, "clause_no_in_matched_block"
+
+    if child_title and len(child_title) >= 8 and child_title in parent_text:
+        return 0.84, "title_in_matched_block"
+
+    probe = _core_probe(child_text)
+    if probe and len(probe) >= 16 and probe in parent_text:
+        return 0.84, "core_text_in_matched_block"
+
+    if not c_no and child_text in parent_text:
+        return 0.82, "unnumbered_text_in_matched_block"
+
+    if _page_near_ranges(child, sibling, threshold=1) and sibling_text:
+        sibling_coverage, _ = _text_coverage_score(sibling, parent)
+        if sibling_coverage >= 0.70:
+            return 0.76, "near_matched_sibling_same_block"
+
+    return 0.0, "no_loose_relation"
+
+
+def _is_repairable_unmatched_pair(
+    lc: ClauseBlock,
+    rc: ClauseBlock,
+) -> tuple[bool, float, str]:
+    """判断一组落单 missing/extra 是否可能是同一条款的镜像误拆。"""
+    if not _safe_same_region(lc, rc):
+        return False, 0.0, "different_region"
+    if not _page_near_ranges(lc, rc, threshold=2):
+        return False, 0.0, "far_page"
+
+    l_role = getattr(lc, "block_role", None) or "unknown"
+    r_role = getattr(rc, "block_role", None) or "unknown"
+    if {l_role, r_role} == {"appendix_toc", "appendix_body"}:
+        return False, 0.0, "toc_body_mismatch"
+
+    l_no = _canonical_clause_no(lc.clause_no or "")
+    r_no = _canonical_clause_no(rc.clause_no or "")
+    same_no = bool(l_no and r_no and l_no == r_no)
+    l_parent_path = tuple(_parent_path(lc))
+    r_parent_path = tuple(_parent_path(rc))
+    same_parent = bool(l_parent_path and r_parent_path and l_parent_path == r_parent_path)
+    title_sim = similarity(lc.title or "", rc.title or "")
+    text_sim = similarity(lc.text or "", rc.text or "")
+    coverage, coverage_reason = _mutual_visible_coverage_score(lc, rc)
+
+    # 弱编号必须有同父路径或较强文本证据，避免重新引入跨章节错配。
+    if (_is_local_repeated_no(l_no) or _is_local_repeated_no(r_no)) and not same_parent:
+        if text_sim < 0.88 and coverage < 0.86:
+            return False, 0.0, "weak_no_without_parent_context"
+
+    if same_no and (same_parent or title_sim >= 0.75 or text_sim >= 0.68 or coverage >= 0.72):
+        score = max(0.72, text_sim * 0.75 + title_sim * 0.15 + coverage * 0.10)
+        return True, min(0.88, score), f"same_no+{coverage_reason}"
+
+    if same_parent and (text_sim >= 0.78 or coverage >= 0.82):
+        score = max(text_sim, coverage)
+        return True, min(0.86, score), f"same_parent+{coverage_reason}"
+
+    if text_sim >= 0.88 or coverage >= 0.88:
+        score = max(text_sim, coverage)
+        return True, min(0.86, score), coverage_reason
+
+    return False, 0.0, "insufficient_similarity"
+
+
+def _mutual_visible_coverage_score(
+    left: ClauseBlock,
+    right: ClauseBlock,
+) -> tuple[float, str]:
+    """判断一侧 OCR 可见短文本是否被另一侧长文本覆盖。"""
+    l_text = normalize_for_compare(left.text or "")
+    r_text = normalize_for_compare(right.text or "")
+    if not l_text or not r_text:
+        return 0.0, "empty_text"
+
+    short, long = (l_text, r_text) if len(l_text) <= len(r_text) else (r_text, l_text)
+    if len(short) < 20:
+        return 0.0, "short_text_too_short"
+
+    if short in long:
+        return 0.92 if len(short) >= 60 else 0.84, "visible_text_contained"
+
+    probe = _core_probe(short)
+    if len(probe) >= 20 and probe in long:
+        return 0.86, "core_probe_contained"
+
+    prefix = short[:100]
+    if len(prefix) >= 40 and prefix in long:
+        return 0.82, "visible_prefix_contained"
+
+    return 0.0, "not_contained"
+
+
 def _is_covered_by_parent_like(
     child: ClauseBlock,
     parent: ClauseBlock,
@@ -1166,9 +2325,13 @@ def _is_covered_by_parent_like(
 ) -> tuple[bool, float, str]:
     """判断 child 是否疑似已包含在对方 parent 大块中。"""
     if not _safe_same_region(child, parent):
-        return False, 0.0, "different_region"
+        same_parent_no = _canonical_clause_no(getattr(child, "parent_no", None) or "") == _canonical_clause_no(parent.clause_no or "")
+        if not same_parent_no:
+            return False, 0.0, "different_region"
     if not _safe_same_region(child, sibling):
-        return False, 0.0, "different_sibling_region"
+        same_sibling_parent = _canonical_clause_no(getattr(child, "parent_no", None) or "") == _canonical_clause_no(sibling.clause_no or "")
+        if not same_sibling_parent:
+            return False, 0.0, "different_sibling_region"
     if not _page_near_ranges(child, parent, threshold=2):
         return False, 0.0, "far_page"
 
@@ -1183,6 +2346,8 @@ def _is_covered_by_parent_like(
 
     relation_score, relation_reason = _parent_relation_score(c_no, p_no, s_no, child, parent)
     if relation_score <= 0:
+        relation_score, relation_reason = _contained_relation_score(child, parent, sibling)
+    if relation_score <= 0:
         return False, 0.0, "no_parent_relation"
 
     coverage_score, coverage_reason = _text_coverage_score(child, parent)
@@ -1190,7 +2355,7 @@ def _is_covered_by_parent_like(
         return False, 0.0, "no_text_coverage"
 
     final_score = min(0.95, max(relation_score, coverage_score) * 0.45 + coverage_score * 0.55)
-    min_required = 0.72 if len(normalize_for_compare(child.text or "")) < 60 else 0.78
+    min_required = 0.68 if len(normalize_for_compare(child.text or "")) < 80 else 0.76
     if final_score < min_required:
         return False, final_score, "below_threshold"
     return True, final_score, f"{relation_reason}+{coverage_reason}"
@@ -1210,7 +2375,7 @@ def _region_key(clause: ClauseBlock) -> str:
     for item in path:
         if str(item).startswith("附件"):
             return str(item)
-    if path and str(path[0]) in ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一"):
+    if path and re.match(r"^[一二三四五六七八九十百]+$", str(path[0])):
         return str(path[0])
     return str(path[0])
 
@@ -1247,9 +2412,21 @@ def _parent_relation_score(
     if parent_no and child_no.startswith(parent_no + "."):
         return 0.90, "decimal_child_of_parent"
 
+    if declared_parent and parent_no and declared_parent == _canonical_clause_no(getattr(parent, "parent_no", None) or ""):
+        return 0.82, "same_declared_parent"
+
     parent_text = normalize_for_compare(parent.text or "")
     if child_no and child_no in parent_text:
         return 0.78, "child_no_in_parent_text"
+
+    child_title = normalize_for_compare(child.title or "")
+    if child_title and len(child_title) >= 12 and child_title in parent_text:
+        return 0.82, "child_title_in_parent_text"
+
+    child_text = normalize_for_compare(child.text or "")
+    child_probe = _core_probe(child_text)
+    if child_probe and len(child_probe) >= 12 and child_probe in parent_text:
+        return 0.80, "child_probe_in_parent_text"
 
     # 11 / 12 / 13 这类父标题可被 11.1 / 12.1 / 13.1 所在大块覆盖。
     if re.match(r"^\d{1,2}$", child_no) and (
@@ -1260,9 +2437,60 @@ def _parent_relation_score(
     return 0.0, "no_relation"
 
 
-def _text_coverage_score(child: ClauseBlock, parent: ClauseBlock) -> tuple[float, str]:
+def _contained_relation_score(
+    child: ClauseBlock,
+    parent: ClauseBlock,
+    sibling: ClauseBlock,
+) -> tuple[float, str]:
+    """
+    父子编号缺失时的保守关系判断。
+
+    扫描 OCR 常把续段或短条款合入邻近大块；这类块未必有 parent_no。只在同页/近页、
+    同区域，且文本覆盖证据强时，允许按“已被长块覆盖”归并。
+    """
+    if not _page_near_ranges(child, parent, threshold=1):
+        return 0.0, "contained_far_page"
+
+    c_no = _canonical_clause_no(child.clause_no or "")
+    p_no = _canonical_clause_no(parent.clause_no or "")
+    s_no = _canonical_clause_no(sibling.clause_no or "")
     child_text = normalize_for_compare(child.text or "")
     parent_text = normalize_for_compare(parent.text or "")
+    sibling_text = normalize_for_compare(sibling.text or "")
+    if not child_text or not parent_text:
+        return 0.0, "contained_empty_text"
+
+    coverage_score, coverage_reason = _text_coverage_score(child, parent)
+    if coverage_score < 0.82:
+        return 0.0, f"contained_low_coverage:{coverage_reason}"
+
+    # 无编号续段：文本被对侧已匹配大块覆盖，且同侧 sibling 与该大块已匹配。
+    if not c_no:
+        return min(0.84, coverage_score), "unnumbered_continuation_covered"
+
+    # 短标题/父标题：自身正文很短，被对方大块标题或正文覆盖。
+    if len(child_text) <= 80:
+        if child_text in parent_text or (normalize_for_compare(child.title or "") and normalize_for_compare(child.title or "") in parent_text):
+            return min(0.84, coverage_score), "short_clause_contained"
+
+    # 同页相邻续段：child 与同侧已匹配 sibling 语义上邻近，且 child 文本出现在对侧 parent。
+    if _page_near_ranges(child, sibling, threshold=1):
+        if len(_core_probe(child_text)) >= 20 and _core_probe(child_text) in parent_text:
+            return min(0.82, coverage_score), "neighbor_continuation_covered"
+
+    # 编号被 OCR 合并进长块正文，但 parent/sibling 编号未体现父子关系。
+    if c_no and (c_no in parent_text or c_no in p_no or c_no in s_no):
+        return min(0.80, coverage_score), "clause_no_or_text_contained"
+
+    if sibling_text and similarity(sibling_text[:300], parent_text[:500]) >= 0.72:
+        return min(0.78, coverage_score), "matched_neighbor_same_block"
+
+    return 0.0, "contained_no_relation"
+
+
+def _text_coverage_score(child: ClauseBlock, parent: ClauseBlock) -> tuple[float, str]:
+    child_text = _body_text_for_compare(child.text or "")
+    parent_text = _body_text_for_compare(parent.text or "")
     child_title = normalize_for_compare(child.title or "")
     if not child_text or not parent_text:
         return 0.0, "empty_text"
@@ -1273,6 +2501,9 @@ def _text_coverage_score(child: ClauseBlock, parent: ClauseBlock) -> tuple[float
             return 0.92, "short_title_contained"
         if child_text in parent_text:
             return 0.90, "short_text_contained"
+
+    if len(child_text) <= 120 and child_text in parent_text:
+        return 0.90, "child_text_contained"
 
     probe = _core_probe(child_text)
     if probe and probe in parent_text:
@@ -1299,3 +2530,21 @@ def _core_probe(text: str) -> str:
     if len(cleaned) < 20:
         return cleaned
     return cleaned[:120]
+
+
+def _body_text_for_compare(text: str) -> str:
+    """比较正文时去掉签署页尾巴，避免合同份数等短条款被签署信息稀释。"""
+    raw = text or ""
+    markers = [
+        "(本页为签署页",
+        "（本页为签署页",
+        "本页为签署页",
+        "\n发包人:",
+        "\n发包人：",
+    ]
+    cut = len(raw)
+    for marker in markers:
+        idx = raw.find(marker)
+        if idx >= 0:
+            cut = min(cut, idx)
+    return normalize_for_compare(raw[:cut].strip())

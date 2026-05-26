@@ -14,11 +14,18 @@ from pmod.models.schemas import (
     ClauseBlock, EvidenceItem, LLMJudgeResult, MatchedPair,
 )
 from pmod.utils.cache import FileCache
-from pmod.utils.text_utils import similarity
+from pmod.utils.text_utils import normalize_for_compare, similarity
 
 logger = logging.getLogger("pdf_compare")
 
 _SKIP_LLM_THRESHOLD = 0.97  # 文本高度一致时跳过 LLM
+_MERGED_MATCH_TYPES = {
+    "covered_by_parent",
+    "repaired_unmatched_pair",
+    "appendix_local_match",
+    "parent_to_children",
+    "children_to_parent",
+}
 
 
 def judge_pairs_with_llm(
@@ -39,7 +46,9 @@ def judge_pairs_with_llm(
         has_evidence = 1 if evidence_map.get(pair.pair_id) else 0
         type_pri = {
             "missing_in_right": 0, "extra_in_right": 1,
-            "covered_by_parent": 2,
+            "covered_by_parent": 2, "repaired_unmatched_pair": 2,
+            "appendix_local_match": 2,
+            "parent_to_children": 2, "children_to_parent": 2,
             "low_confidence": 3, "clause_no": 4, "title": 5, "text": 6,
         }.get(pair.match_type, 9)
         return (-has_evidence, type_pri)
@@ -113,6 +122,56 @@ def _judge_pair(
             need_human_review=True,
         )
 
+    if pair.match_type == "repaired_unmatched_pair":
+        lc = left_map.get(pair.left_clause_id or "")
+        rc = right_map.get(pair.right_clause_id or "")
+        l_text = lc.text if lc else ""
+        r_text = rc.text if rc else ""
+        text_sim = similarity(l_text, r_text)
+        if text_sim >= 0.94:
+            return LLMJudgeResult(
+                pair_id=pair.pair_id,
+                is_different=False,
+                diff_type="无差异",
+                severity="none",
+                summary="缺失/新增镜像项已重新配对，文本高度相似。",
+                diff_confidence=0.90,
+                need_human_review=False,
+            )
+        return LLMJudgeResult(
+            pair_id=pair.pair_id,
+            is_different=True,
+            diff_type="已重新配对，需复核",
+            severity="low",
+            summary="该项原本分别落入缺失和新增，现按编号、页码、上下文和可见文本重新配对，建议人工复核匹配关系。",
+            diff_confidence=0.80,
+            need_human_review=True,
+        )
+
+    if pair.match_type == "appendix_local_match":
+        lc = left_map.get(pair.left_clause_id or "")
+        rc = right_map.get(pair.right_clause_id or "")
+        text_sim = similarity(lc.text if lc else "", rc.text if rc else "")
+        if text_sim >= 0.94:
+            return LLMJudgeResult(
+                pair_id=pair.pair_id,
+                is_different=False,
+                diff_type="无差异",
+                severity="none",
+                summary="附件内局部编号条款已重新配对，文本高度一致。",
+                diff_confidence=0.92,
+                need_human_review=False,
+            )
+        return LLMJudgeResult(
+            pair_id=pair.pair_id,
+            is_different=True,
+            diff_type="附件内局部配对，需复核",
+            severity="low",
+            summary="该附件内编号条款按同附件、同页和文本相似度重新配对，建议抽查确认。",
+            diff_confidence=0.80,
+            need_human_review=True,
+        )
+
     lc = left_map.get(pair.left_clause_id or "")
     rc = right_map.get(pair.right_clause_id or "")
     if not lc or not rc:
@@ -120,6 +179,7 @@ def _judge_pair(
 
     l_text = lc.text or ""
     r_text = rc.text or ""
+    prompt_l_text, prompt_r_text, crop_note = _texts_for_prompt(pair, lc, rc)
 
     # 高相似度且无证据差异时跳过 LLM
     evidence = evidence_map.get(pair.pair_id, [])
@@ -136,9 +196,11 @@ def _judge_pair(
         )
 
     evidence_summary = _format_evidence(evidence) or "无字段证据"
+    if crop_note:
+        evidence_summary = f"{evidence_summary}\n- 匹配裁剪提示: {crop_note}"
 
     cache_key = FileCache.make_key(
-        l_text[:500], r_text[:500], evidence_summary, SEMANTIC_JUDGE_PROMPT_VERSION
+        prompt_l_text[:500], prompt_r_text[:500], evidence_summary, SEMANTIC_JUDGE_PROMPT_VERSION
     )
     cached = cache.get(cache_key)
     if cached is not None:
@@ -153,8 +215,8 @@ def _judge_pair(
         return "pdf_text（电子文本）"
 
     prompt = SEMANTIC_JUDGE_USER_PROMPT_TEMPLATE.format(
-        left_text=l_text[:1500],
-        right_text=r_text[:1500],
+        left_text=prompt_l_text[:1500],
+        right_text=prompt_r_text[:1500],
         evidence_summary=evidence_summary,
         match_confidence=pair.match_confidence,
         left_source_type=_source_label(lc),
@@ -207,6 +269,71 @@ def _judge_pair(
     })
 
     return result
+
+
+def _texts_for_prompt(
+    pair: MatchedPair,
+    lc: ClauseBlock,
+    rc: ClauseBlock,
+) -> tuple[str, str, str]:
+    """父子/归并匹配进入 LLM 前，只截取最相关的可见子段。"""
+    l_text = lc.text or ""
+    r_text = rc.text or ""
+    if pair.match_type not in _MERGED_MATCH_TYPES:
+        return l_text, r_text, ""
+
+    if len(l_text) <= 120 or len(r_text) <= 120:
+        return l_text, r_text, ""
+
+    if len(l_text) < len(r_text):
+        cropped = _extract_related_segment(r_text, lc)
+        if cropped and len(cropped) < len(r_text):
+            return l_text, cropped, "右侧为父块或合并块，已按左侧条款编号/标题裁剪相关子段供语义判断。"
+    else:
+        cropped = _extract_related_segment(l_text, rc)
+        if cropped and len(cropped) < len(l_text):
+            return cropped, r_text, "左侧为父块或合并块，已按右侧条款编号/标题裁剪相关子段供语义判断。"
+
+    return l_text, r_text, ""
+
+
+def _extract_related_segment(big_text: str, small_clause: ClauseBlock) -> str:
+    no = (small_clause.clause_no or "").strip()
+    title = (small_clause.title or "").strip()
+    needles = [n for n in (no, title, (small_clause.text or "")[:40]) if n]
+    start = -1
+    for needle in needles:
+        idx = big_text.find(needle)
+        if idx >= 0:
+            start = max(0, idx - 60)
+            break
+    if start < 0:
+        normalized_big = normalize_for_compare(big_text)
+        probe = normalize_for_compare((small_clause.text or "")[:80])
+        if probe and len(probe) >= 30:
+            idx = normalized_big.find(probe)
+            if idx >= 0:
+                approx = min(len(big_text), idx)
+                start = max(0, approx - 60)
+    if start < 0:
+        return ""
+
+    end = min(len(big_text), start + 900)
+    next_header = _find_next_clause_header(big_text, start + 80, end)
+    if next_header > start:
+        end = next_header
+    return big_text[start:end].strip()
+
+
+def _find_next_clause_header(text: str, start: int, end: int) -> int:
+    import re
+
+    pattern = re.compile(
+        r"\n\s*(?:第[一二三四五六七八九十百]+条|附件[一二三四五六七八九十\d-]+|"
+        r"\d{1,2}(?:\.\d{1,2}){0,2}|[（(]\d{1,2}[）)]|[一二三四五六七八九十]+[、.．])"
+    )
+    match = pattern.search(text, start, end)
+    return match.start() if match else -1
 
 
 def _format_evidence(evidence: list[EvidenceItem]) -> str:

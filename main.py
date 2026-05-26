@@ -132,6 +132,24 @@ def main():
             f"右侧={len(_right_attachment_merges)}"
         )
 
+    # ── 步骤 4.4：解析失败块分离 ─────────────────────────────────
+    # OCR 失败不是“新增条款”，不能进入 matcher；但也不能静默丢弃，
+    # 后续会作为 parsing_issue 单独输出。
+    left_clauses, _left_parse_issues = _split_parse_issue_clauses(left_clauses, "left")
+    right_clauses, _right_parse_issues = _split_parse_issue_clauses(right_clauses, "right")
+    _parse_issues = _merge_parse_issues(_left_parse_issues + _right_parse_issues)
+    if _parse_issues:
+        logger.info(
+            "解析失败块分离: "
+            f"左侧={sum(i['count'] for i in _left_parse_issues)} "
+            f"右侧={sum(i['count'] for i in _right_parse_issues)} "
+            f"合并后={len(_parse_issues)}"
+        )
+        save_intermediate(run_dir, "parse_issues.json", _parse_issues)
+
+    _ensure_unique_clause_ids(left_clauses)
+    _ensure_unique_clause_ids(right_clauses)
+
     logger.info(f"左侧: {len(left_clauses)} 个条款块，右侧: {len(right_clauses)} 个条款块")
     save_intermediate(run_dir, "left_clauses.json", left_clauses)
     save_intermediate(run_dir, "right_clauses.json", right_clauses)
@@ -232,7 +250,9 @@ def main():
     diff_results = _merge_results(
         pairs, left_map, right_map, llm_results,
         ext_thr, match_thr, diff_thr,
+        parse_issues=_parse_issues,
     )
+    diff_results.extend(_build_parse_issue_results(_parse_issues, start_index=len(diff_results)))
 
     from pmod.exporters.json_exporter import save_output
     from pmod.exporters.excel_exporter import export_excel
@@ -251,6 +271,7 @@ def main():
 def _merge_results(
     pairs, left_map, right_map, llm_results,
     ext_thr, match_thr, diff_thr,
+    parse_issues=None,
 ):
     from pmod.models.schemas import DiffResult
 
@@ -336,19 +357,69 @@ def _merge_results(
             diff_conf=diff_conf,
             need_review=need_review,
         )
+        if _looks_like_ocr_truncation_issue(
+            pair=pair,
+            lc=lc,
+            rc=rc,
+            diff_type=final_diff_type,
+            left_text=left_text,
+            right_text=right_text,
+        ):
+            final_diff_type = "OCR文本不完整，需人工复核"
+            final_severity = "medium" if final_severity == "high" else final_severity
+            final_summary = (
+                "一侧文本疑似为扫描/OCR截断后的可见片段，不能据此判定真实新增、缺失或实质变化，"
+                "建议人工核查原PDF可见文字。"
+            )
+            if "扫描件/OCR文本疑似不完整，不能直接判定真实内容差异" not in review_reasons:
+                review_reasons.append("扫描件/OCR文本疑似不完整，不能直接判定真实内容差异")
+            need_review = True
+            if result_layer != "merged_item":
+                result_layer = "review_item"
+
+        attachment_parse_issue = _looks_like_attachment_parse_issue(
+            pair, lc, rc, left_map, right_map, parse_issues or []
+        )
+        signature_info_issue = _looks_like_signature_info_issue(pair, lc, rc)
+        if attachment_parse_issue:
+            final_diff_type = "解析异常/附件OCR不完整"
+            final_severity = "medium"
+            final_summary = attachment_parse_issue
+            if "附件页存在OCR失败或解析不完整，不能直接判定为真实缺失/新增" not in review_reasons:
+                review_reasons.append("附件页存在OCR失败或解析不完整，不能直接判定为真实缺失/新增")
+            need_review = True
+            result_layer = "parsing_issue"
+        elif signature_info_issue:
+            final_diff_type = "签署/盖章信息需复核"
+            final_severity = "low"
+            final_summary = signature_info_issue
+            if "签署/盖章信息不作为正文条款差异，需按原件复核" not in review_reasons:
+                review_reasons.append("签署/盖章信息不作为正文条款差异，需按原件复核")
+            need_review = True
+            result_layer = "review_item"
+
         if result_layer == "parsing_issue":
             final_severity = "low" if final_severity == "high" else final_severity
-            if pair.match_type == "extra_in_right":
-                final_diff_type = "解析异常/签署页信息"
+            if final_diff_type == "解析异常/附件OCR不完整":
+                final_severity = "medium"
+            elif pair.match_type == "extra_in_right":
+                final_diff_type = "解析异常/疑似未匹配"
             elif pair.match_type == "missing_in_right":
                 final_diff_type = "解析异常/疑似未匹配"
-            if "解析异常或签署页信息，不作为确认合同差异" not in review_reasons:
-                review_reasons.append("解析异常或签署页信息，不作为确认合同差异")
+            if "解析异常或结构标题项，不作为确认合同差异" not in review_reasons:
+                review_reasons.append("解析异常或结构标题项，不作为确认合同差异")
+            need_review = True
+        elif result_layer == "merged_item":
+            final_severity = "low" if final_severity == "high" else final_severity
+            if "系统已归并或重新配对，建议抽查确认匹配关系" not in review_reasons:
+                review_reasons.append("系统已归并或重新配对，建议抽查确认匹配关系")
             need_review = True
         elif result_layer == "review_item":
             final_severity = "medium" if final_severity == "high" else final_severity
             if is_presence_type:
-                if pair.match_type == "extra_in_right":
+                if final_diff_type == "签署/盖章信息需复核":
+                    final_severity = "low"
+                elif pair.match_type == "extra_in_right":
                     final_diff_type = "未匹配新增项，需复核"
                 else:
                     final_diff_type = "未匹配缺失项，需复核"
@@ -459,6 +530,136 @@ def _merge_results(
     return diff_results
 
 
+def _split_parse_issue_clauses(clauses, side: str):
+    """把 OCR 失败/空结果块从正常条款中剥离。"""
+    normal = []
+    issues = []
+    for clause in clauses:
+        reason = _parse_issue_reason(clause)
+        if not reason:
+            normal.append(clause)
+            continue
+
+        text = (clause.text or "").strip()
+        issues.append({
+            "side": side,
+            "page": clause.page_start,
+            "page_end": clause.page_end,
+            "reason": reason,
+            "clause_ids": [clause.clause_id],
+            "count": 1,
+            "text_preview": text[:120],
+        })
+    return normal, issues
+
+
+def _ensure_unique_clause_ids(clauses) -> None:
+    """OCR fallback may reuse clause_id across pages; make ids unique before matcher maps are built."""
+    seen: dict[str, int] = {}
+    for clause in clauses:
+        cid = getattr(clause, "clause_id", "") or ""
+        if not cid:
+            continue
+        seen[cid] = seen.get(cid, 0) + 1
+        if seen[cid] == 1:
+            continue
+        page = getattr(clause, "page_start", None) or 0
+        source_blocks = getattr(clause, "source_blocks", []) or []
+        suffix = source_blocks[0] if source_blocks else f"p{page}"
+        clause.clause_id = f"{cid}__{suffix}__{seen[cid]}"
+
+
+def _parse_issue_reason(clause) -> str | None:
+    text = (getattr(clause, "text", "") or "").strip()
+    lowered = text.lower()
+    if "[ocr失败" in lowered or "ocr失败" in lowered:
+        return "ocr_failed"
+    if "空结果" in text:
+        return "ocr_failed_empty_result"
+    if "识别失败" in text:
+        return "ocr_failed"
+    return None
+
+
+def _merge_parse_issues(issues: list[dict]) -> list[dict]:
+    """按 side + page + reason 合并解析失败块，兼容重复 clause_id。"""
+    merged: dict[tuple, dict] = {}
+    for issue in issues:
+        key = (issue.get("side"), issue.get("page"), issue.get("reason"))
+        item = merged.setdefault(key, {
+            "side": issue.get("side"),
+            "page": issue.get("page"),
+            "page_end": issue.get("page_end") or issue.get("page"),
+            "reason": issue.get("reason"),
+            "clause_ids": [],
+            "count": 0,
+            "text_preview": issue.get("text_preview") or "",
+        })
+        item["page_end"] = max(item.get("page_end") or item["page"], issue.get("page_end") or issue.get("page") or 0)
+        item["count"] += int(issue.get("count") or 1)
+        item["clause_ids"].extend(issue.get("clause_ids") or [])
+        if not item["text_preview"] and issue.get("text_preview"):
+            item["text_preview"] = issue["text_preview"]
+    return list(merged.values())
+
+
+def _build_parse_issue_results(parse_issues: list[dict], start_index: int = 0):
+    """把匹配前剥离的解析失败块转成最终 DiffResult。"""
+    from pmod.models.schemas import DiffResult
+
+    results = []
+    for idx, issue in enumerate(parse_issues, start=start_index + 1):
+        side = issue.get("side") or "unknown"
+        page = issue.get("page")
+        page_end = issue.get("page_end") or page
+        pages = list(range(page, page_end + 1)) if page else []
+        side_label = "左侧" if side == "left" else "右侧" if side == "right" else "未知侧"
+        count = int(issue.get("count") or 1)
+        reason = issue.get("reason") or "parse_failed"
+        reason_label = {
+            "ocr_failed": "OCR失败",
+            "ocr_failed_empty_result": "OCR失败/空结果",
+        }.get(reason, reason)
+
+        summary = (
+            f"{side_label}第{page}页{reason_label}，"
+            f"{count}个失败识别块已合并，无法自动判断该页是否存在新增、缺失或修改内容，"
+            "请人工核查原PDF。"
+        )
+        diff_type = "解析异常/OCR失败"
+        review_reason = "OCR解析失败，无法自动判断该页内容，需人工核查原PDF"
+        text_preview = issue.get("text_preview") or f"[{reason_label}]"
+
+        results.append(DiffResult(
+            diff_id=f"diff_{idx:04d}",
+            pair_id=f"parse_issue_{idx:04d}",
+            diff_type=diff_type,
+            severity="medium",
+            summary=summary,
+            details=[{
+                "side": side,
+                "page": page,
+                "reason": reason,
+                "count": count,
+                "clause_ids": issue.get("clause_ids") or [],
+            }],
+            left_text=text_preview if side == "left" else "",
+            right_text=text_preview if side == "right" else "",
+            left_pages=pages if side == "left" else [],
+            right_pages=pages if side == "right" else [],
+            extraction_confidence=0.0,
+            match_confidence=None,
+            diff_confidence=0.0,
+            presence_confidence=None,
+            confidence_level="low",
+            need_human_review=True,
+            review_reasons=[review_reason],
+            result_layer="parsing_issue",
+        ))
+
+    return results
+
+
 def _classify_result_layer(
     pair,
     lc,
@@ -478,21 +679,6 @@ def _classify_result_layer(
         text = _text(clause)
         return "[OCR失败" in text or "OCR失败" in text or "空结果" in text
 
-    def _is_signature_page(clause) -> bool:
-        if not clause:
-            return False
-        text = _text(clause)
-        no = (clause.clause_no or "").strip()
-        role = getattr(clause, "block_role", None) or ""
-        signature_hits = sum(
-            1 for kw in (
-                "本页为签署页", "盖章", "签章", "法定代表人", "授权代表",
-                "纳税人识别号", "开户银行", "发包人：", "承包人：",
-            )
-            if kw in text
-        )
-        return not no and role in ("unknown", "signature", "") and signature_hits >= 2
-
     def _is_top_section_title(clause) -> bool:
         if not clause:
             return False
@@ -510,7 +696,7 @@ def _classify_result_layer(
             title.replace(" ", ""),
         } or normalized.startswith(no)
 
-    if _is_ocr_failure(lc) or _is_ocr_failure(rc) or _is_signature_page(lc) or _is_signature_page(rc):
+    if _is_ocr_failure(lc) or _is_ocr_failure(rc):
         return "parsing_issue"
 
     if pair.match_type in ("extra_in_right", "missing_in_right") and (
@@ -518,10 +704,16 @@ def _classify_result_layer(
     ):
         return "parsing_issue"
 
-    if pair.match_type in ("extra_in_right", "missing_in_right"):
-        return "review_item"
+    if pair.match_type in (
+        "covered_by_parent",
+        "repaired_unmatched_pair",
+        "appendix_local_match",
+        "parent_to_children",
+        "children_to_parent",
+    ):
+        return "merged_item"
 
-    if pair.match_type == "covered_by_parent":
+    if pair.match_type in ("extra_in_right", "missing_in_right"):
         return "review_item"
 
     suspicious_markers = ("疑似", "OCR", "遮挡", "目录错配", "人工复核", "未匹配")
@@ -541,6 +733,127 @@ def _classify_result_layer(
         return "review_item"
 
     return "review_item"
+
+
+def _looks_like_attachment_parse_issue(pair, lc, rc, left_map, right_map, parse_issues: list[dict]) -> str | None:
+    if pair.match_type not in ("missing_in_right", "extra_in_right"):
+        return None
+    clause = lc if lc else rc
+    if not clause:
+        return None
+    role = getattr(clause, "block_role", None) or ""
+    path = getattr(clause, "clause_path", []) or []
+    no = (getattr(clause, "clause_no", None) or "").strip()
+    text = (getattr(clause, "text", "") or "").strip()
+    if not (
+        role.startswith("appendix")
+        or no.startswith("附件")
+        or any(str(item).startswith("附件") for item in path)
+        or text.startswith("附件")
+    ):
+        return None
+
+    side_label = "右侧" if pair.match_type == "missing_in_right" else "左侧"
+    issue_side = "right" if pair.match_type == "missing_in_right" else "left"
+    page = getattr(clause, "page_start", 0) or 0
+
+    failure_pages = sorted({
+        int(issue.get("page") or 0)
+        for issue in parse_issues
+        if issue.get("side") == issue_side
+        and str(issue.get("reason") or "").startswith("ocr_failed")
+        and abs(int(issue.get("page") or 0) - page) <= 10
+    })
+    if not failure_pages:
+        return None
+    pages = "、".join(str(p) for p in failure_pages[:6])
+    title = (getattr(clause, "title", None) or no or "附件条款").strip()
+    return (
+        f"{side_label}附件相关页面存在OCR失败或空结果（附近失败页：{pages}），"
+        f"当前“{title}”无法自动确认是真实缺失/新增，需人工核查附件原页。"
+    )
+
+
+def _looks_like_signature_info_issue(pair, lc, rc) -> str | None:
+    if pair.match_type not in ("missing_in_right", "extra_in_right"):
+        return None
+    clause = rc if pair.match_type == "extra_in_right" else lc
+    if not clause or not _is_signature_info_clause(clause):
+        return None
+    side_label = "右侧" if pair.match_type == "extra_in_right" else "左侧"
+    page = getattr(clause, "page_start", None)
+    return (
+        f"{side_label}第{page}页为签署/盖章/主体信息块，未作为合同正文条款参与匹配；"
+        "请人工核查签署、盖章和主体信息是否符合要求。"
+    )
+
+
+def _is_signature_info_clause(clause) -> bool:
+    role = (getattr(clause, "block_role", None) or "").strip()
+    text = (getattr(clause, "text", "") or "").strip()
+    no = (getattr(clause, "clause_no", None) or "").strip()
+    if role == "signature":
+        return True
+    if no:
+        return False
+    hits = sum(
+        1 for kw in (
+            "本页为签署页", "发包人：", "承包人：", "发包人:", "承包人:",
+            "盖章", "法定代表人", "授权代表", "纳税人身份", "开户银行",
+        )
+        if kw in text
+    )
+    return hits >= 2
+
+
+def _looks_like_ocr_truncation_issue(
+    pair,
+    lc,
+    rc,
+    diff_type: str,
+    left_text: str,
+    right_text: str,
+) -> bool:
+    """把 OCR 可见片段导致的“新增/缺失/实质变化”降为人工复核。"""
+    if diff_type not in ("新增", "缺失", "实质变化", "内容缺失"):
+        return False
+    if not lc or not rc:
+        return False
+    if pair.match_type not in (
+        "low_confidence", "covered_by_parent", "repaired_unmatched_pair",
+        "appendix_local_match", "parent_to_children", "children_to_parent", "clause_no", "title",
+    ):
+        return False
+
+    def _ocr_like(clause) -> bool:
+        source_blocks = getattr(clause, "source_blocks", []) or []
+        if any("_ocr_" in bid or "_scl_" in bid for bid in source_blocks):
+            return True
+        text = clause.text or ""
+        return "[文字不可见]" in text or "OCR失败" in text
+
+    if not (_ocr_like(lc) or _ocr_like(rc)):
+        return False
+
+    from pmod.utils.text_utils import normalize_for_compare, similarity
+
+    l_norm = normalize_for_compare(left_text or "")
+    r_norm = normalize_for_compare(right_text or "")
+    if not l_norm or not r_norm:
+        return True
+
+    short, long = (l_norm, r_norm) if len(l_norm) <= len(r_norm) else (r_norm, l_norm)
+    if len(short) < 20:
+        return True
+
+    if short in long:
+        return True
+    if len(short) >= 40 and short[:80] in long:
+        return True
+    if similarity(short[:300], long[:500]) >= 0.82 and len(short) / max(len(long), 1) < 0.65:
+        return True
+
+    return False
 
 
 def _parse_pdf(

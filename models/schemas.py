@@ -100,4 +100,4 @@ class DiffResult:
     confidence_level: str               # high / medium / low（取参与计算的置信度最小值）
     need_human_review: bool
     review_reasons: list[str] = field(default_factory=list)
-    result_layer: str = "review_item"    # confirmed_diff / review_item / parsing_issue
+    result_layer: str = "review_item"    # confirmed_diff / review_item / merged_item / parsing_issue

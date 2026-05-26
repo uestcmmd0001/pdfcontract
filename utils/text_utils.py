@@ -183,9 +183,19 @@ _STRONG_ANCHOR_RE = re.compile(
     r')'
 )
 
-# 弱编号：在合同中大量重复，需要父级上下文才有意义
-# 只匹配 1 位纯数字（1~9）和括号编号，不匹配 10 以上（10+ 视为正文父条款）
+# 路径栈弱编号：这类编号不更新 context_stack。
+# 注意：这是“层级构造”的规则，不等同于 matcher 里的“潜在局部重复编号”。
 _WEAK_NO_RE = re.compile(r'^(?:\d{1}|[（(]\d{1,2}[）)])$')
+
+# 潜在局部重复编号：这类编号在合同不同章节、附件、表格中可能反复出现。
+# matcher 应结合 clause_path / parent_no / 页码 / 文本相似度处理，不能单独作为全局强锚点。
+_LOCAL_REPEATED_NO_RE = re.compile(
+    r'^(?:'
+    r'\d{1,2}'                  # 1~99，例如 13
+    r'|[（(]\d{1,2}[）)]'         # (1)~(99)
+    r'|[一二三四五六七八九十百]+'  # 一、十、十一、二十三
+    r')$'
+)
 
 # 附件相关关键词
 _APPENDIX_KEYWORDS = re.compile(r'^附件[一二三四五六七八九十\d]+')
@@ -418,9 +428,24 @@ def extract_contract_numbers(text: str) -> list[str]:
 
 
 def is_weak_clause_no(clause_no: Optional[str]) -> bool:
+    """
+    判断编号是否是“潜在局部重复编号”。
+
+    包括：
+    - 纯数字 1~99，例如 1、9、13
+    - 括号编号 (1)~(99)
+    - 中文数字 一、十、十一、二十三
+
+    不包括：
+    - 小数子条款：11.1、19.3
+    - 结构锚点：第十三条、第三部分、附件1
+
+    这是 matcher 用的保守定义，不代表层级构造时 13 一定不是父条款。
+    """
     if not clause_no:
         return True
-    return bool(re.match(r'^(?:\d{1,2}|[（(]\d{1,2}[）)])$', clause_no.strip()))
+    no = clause_no.strip().replace("（", "(").replace("）", ")").rstrip("、．. ")
+    return bool(_LOCAL_REPEATED_NO_RE.match(no))
 
 
 def is_child_clause_no(clause_no: Optional[str]) -> bool:
