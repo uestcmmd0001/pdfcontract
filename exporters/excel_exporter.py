@@ -49,12 +49,34 @@ def export_excel(run_dir: str | Path, diff_results: list[DiffResult]) -> Path:
 
     _write_sheet(ws, [d for d in diff_results if d.result_layer == "confirmed_diff"])
     _write_sheet(wb.create_sheet("需人工复核"), [d for d in diff_results if d.result_layer == "review_item"])
-    _write_sheet(wb.create_sheet("已归并项"), [d for d in diff_results if d.result_layer == "merged_item"])
+    _write_sheet(wb.create_sheet("解析异常"), [d for d in diff_results if d.result_layer == "parsing_issue"])
+
+    wb.save(str(output_path))
+    public_count = sum(1 for d in diff_results if d.result_layer != "merged_item")
+    logger.info(f"正式 Excel 导出完成: {output_path} ({public_count} 条用户可见结果)")
+    return output_path
+
+
+def export_diagnostics_excel(run_dir: str | Path, diff_results: list[DiffResult]) -> Path:
+    output_path = Path(run_dir) / "output" / "diff_diagnostics.xlsx"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if not _OPENPYXL_AVAILABLE:
+        logger.warning("openpyxl 未安装，跳过诊断 Excel 导出")
+        return output_path
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "已归并项"
+
+    _write_sheet(ws, [d for d in diff_results if d.result_layer == "merged_item"])
+    _write_sheet(wb.create_sheet("确认差异"), [d for d in diff_results if d.result_layer == "confirmed_diff"])
+    _write_sheet(wb.create_sheet("需人工复核"), [d for d in diff_results if d.result_layer == "review_item"])
     _write_sheet(wb.create_sheet("解析异常"), [d for d in diff_results if d.result_layer == "parsing_issue"])
     _write_sheet(wb.create_sheet("全部结果"), diff_results)
 
     wb.save(str(output_path))
-    logger.info(f"Excel 导出完成: {output_path} ({len(diff_results)} 条结果)")
+    logger.info(f"诊断 Excel 导出完成: {output_path} ({len(diff_results)} 条内部结果)")
     return output_path
 
 

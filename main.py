@@ -350,16 +350,18 @@ def main():
     diff_results.extend(_build_parse_issue_results(_parse_issues, start_index=len(diff_results)))
 
     from pmod.exporters.json_exporter import save_output
-    from pmod.exporters.excel_exporter import export_excel
+    from pmod.exporters.excel_exporter import export_diagnostics_excel, export_excel
 
     save_output(run_dir, "diff_results.json", diff_results)
     export_excel(run_dir, diff_results)
+    export_diagnostics_excel(run_dir, diff_results)
 
     logger.info("=" * 60)
     logger.info("比对完成！")
     logger.info(f"  差异数量: {len(diff_results)}")
     logger.info(f"  JSON:  {run_dir}/output/diff_results.json")
     logger.info(f"  Excel: {run_dir}/output/diff_results.xlsx")
+    logger.info(f"  诊断Excel: {run_dir}/output/diff_diagnostics.xlsx")
     logger.info("=" * 60)
 
 
