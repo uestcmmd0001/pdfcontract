@@ -43,7 +43,7 @@ SEMANTIC_JUDGE_USER_PROMPT_TEMPLATE = """请比对以下两段合同条款，判
 输出格式（严格 JSON）：
 {{
   "is_different": true或false,
-  "diff_type": "无差异|非实质差异|实质变化|疑似OCR错误|疑似签章遮挡/OCR不完整|缺失|新增",
+  "diff_type": "无差异|非实质差异|实质变化|疑似OCR错误|疑似签章遮挡/OCR不完整|系统解析异常/OCR截断|缺失|新增",
   "severity": "none|low|medium|high",
   "summary": "一句话总结差异",
   "details": [

@@ -21,6 +21,8 @@ processing:
   render_dpi: 200
   max_image_side: 2500
   ocr_concurrency: 4
+  truncation_repair_max_pairs: 0      # 0 = 全量修复疑似截断匹配对
+  orphan_presence_repair_max_pairs: 0 # 0 = 全量核验 missing/extra 落单项
 
   # 块级匹配阈值
   match_threshold: 0.65
@@ -40,4 +42,3 @@ ocr:
 output:
   json: true
   excel: true
-

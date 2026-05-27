@@ -602,7 +602,7 @@ def match_clause_blocks(
         pairs, left_clauses, right_clauses,
     )
 
-    # 第八轮：左侧 missing 子条款被右侧相邻父块/大块覆盖
+    # 第八轮：任一侧落单子条款被对侧相邻父块/大块覆盖
     pairs, child_parent_stats = _repair_left_child_covered_by_right_block(
         pairs, left_clauses, right_clauses,
     )
@@ -1668,60 +1668,118 @@ def _repair_left_child_covered_by_right_block(
     left_clauses: list[ClauseBlock],
     right_clauses: list[ClauseBlock],
 ) -> tuple[list[MatchedPair], dict]:
-    """左侧 missing 子条款内容被右侧相邻父块/大块覆盖时，归并为 covered_by_parent。"""
+    """任一侧落单子条款内容被对侧相邻父块/大块覆盖时，归并为 covered_by_parent。
+
+    这里必须是方向无关的：如果用户把两个 PDF 输入顺序对调，同样应该能把
+    ``missing_in_right`` 或 ``extra_in_right`` 中的落单块，在对侧附近大块里找
+    到可见文本覆盖证据。不能把扫描件、最终版、右侧写死。
+    """
     left_map = {c.clause_id: c for c in left_clauses}
+    right_map = {c.clause_id: c for c in right_clauses}
     pair_map = {p.pair_id: p for p in pairs}
     missing_pairs = [
         p for p in pairs
         if p.match_type == "missing_in_right" and p.left_clause_id
     ]
-    stats = {"covered_count": 0, "examples": []}
+    extra_pairs = [
+        p for p in pairs
+        if p.match_type == "extra_in_right" and p.right_clause_id
+    ]
+    stats = {
+        "covered_count": 0,
+        "missing_covered": 0,
+        "extra_covered": 0,
+        "examples": [],
+    }
 
-    for mp in missing_pairs:
-        child = left_map.get(mp.left_clause_id or "")
-        if not child:
-            continue
-        if _is_local_repeated_no(child.clause_no or "") and not _has_explicit_parent_context(child):
-            continue
-        best_parent = None
+    def _record(
+        pair: MatchedPair,
+        orphan: ClauseBlock,
+        opposite: ClauseBlock,
+        score: float,
+        reason: str,
+        direction: str,
+    ) -> None:
+        stats["covered_count"] += 1
+        if direction == "left_orphan_covered_by_right":
+            stats["missing_covered"] += 1
+        else:
+            stats["extra_covered"] += 1
+        if len(stats["examples"]) < 20:
+            stats["examples"].append({
+                "direction": direction,
+                "pair_id": pair.pair_id,
+                "orphan_clause_id": orphan.clause_id,
+                "orphan_clause_no": orphan.clause_no,
+                "orphan_side": orphan.source_file,
+                "orphan_page": orphan.page_start,
+                "opposite_clause_id": opposite.clause_id,
+                "opposite_clause_no": opposite.clause_no,
+                "opposite_side": opposite.source_file,
+                "opposite_page": opposite.page_start,
+                "score": round(score, 4),
+                "reason": reason,
+                "orphan_text_preview": (orphan.text or "")[:100],
+                "opposite_text_preview": (opposite.text or "")[:140],
+            })
+
+    def _find_best_cover(orphan: ClauseBlock, opposite_clauses: list[ClauseBlock]) -> tuple[ClauseBlock | None, float, str]:
+        if _is_local_repeated_no(orphan.clause_no or "") and not _has_explicit_parent_context(orphan):
+            return None, 0.0, "weak_no_without_parent_context"
+        best_block = None
         best_score = 0.0
         best_reason = ""
-        for rc in right_clauses:
-            ok, score, reason = _is_left_child_covered_by_right_block(child, rc)
+        for candidate in opposite_clauses:
+            ok, score, reason = _is_orphan_clause_covered_by_opposite_block(orphan, candidate)
             if ok and score > best_score:
-                best_parent = rc
+                best_block = candidate
                 best_score = score
                 best_reason = reason
-        if not best_parent:
+        return best_block, best_score, best_reason
+
+    for mp in missing_pairs:
+        orphan = left_map.get(mp.left_clause_id or "")
+        if not orphan:
+            continue
+        best_block, best_score, best_reason = _find_best_cover(orphan, right_clauses)
+        if not best_block:
             continue
         pair_map[mp.pair_id] = MatchedPair(
             pair_id=mp.pair_id,
-            left_clause_id=child.clause_id,
-            right_clause_id=best_parent.clause_id,
+            left_clause_id=orphan.clause_id,
+            right_clause_id=best_block.clause_id,
             match_type="covered_by_parent",
             match_score=round(best_score, 4),
             match_confidence=min(0.85, _score_to_confidence(best_score)),
             need_human_review=True,
         )
-        stats["covered_count"] += 1
-        if len(stats["examples"]) < 20:
-            stats["examples"].append({
-                "pair_id": mp.pair_id,
-                "left_clause_id": child.clause_id,
-                "left_clause_no": child.clause_no,
-                "left_page": child.page_start,
-                "right_clause_id": best_parent.clause_id,
-                "right_clause_no": best_parent.clause_no,
-                "right_page": best_parent.page_start,
-                "score": round(best_score, 4),
-                "reason": best_reason,
-                "left_text_preview": (child.text or "")[:100],
-                "right_text_preview": (best_parent.text or "")[:140],
-            })
+        _record(mp, orphan, best_block, best_score, best_reason, "left_orphan_covered_by_right")
+
+    for ep in extra_pairs:
+        orphan = right_map.get(ep.right_clause_id or "")
+        if not orphan:
+            continue
+        best_block, best_score, best_reason = _find_best_cover(orphan, left_clauses)
+        if not best_block:
+            continue
+        pair_map[ep.pair_id] = MatchedPair(
+            pair_id=ep.pair_id,
+            left_clause_id=best_block.clause_id,
+            right_clause_id=orphan.clause_id,
+            match_type="covered_by_parent",
+            match_score=round(best_score, 4),
+            match_confidence=min(0.85, _score_to_confidence(best_score)),
+            need_human_review=True,
+        )
+        _record(ep, orphan, best_block, best_score, best_reason, "right_orphan_covered_by_left")
 
     new_pairs = [pair_map.get(p.pair_id, p) for p in pairs]
     if stats["covered_count"]:
-        logger.info(f"左子条款被右父块覆盖修复: {stats['covered_count']} 条")
+        logger.info(
+            "落单条款被对侧邻近大块覆盖修复: "
+            f"{stats['covered_count']} 条 "
+            f"(missing={stats['missing_covered']} extra={stats['extra_covered']})"
+        )
     return new_pairs, stats
 
 
@@ -1737,41 +1795,46 @@ def _has_explicit_parent_context(clause: ClauseBlock) -> bool:
     return len(path) >= 2
 
 
-def _is_left_child_covered_by_right_block(child: ClauseBlock, right_block: ClauseBlock) -> tuple[bool, float, str]:
-    if not _page_near_ranges(child, right_block, threshold=1):
+def _is_orphan_clause_covered_by_opposite_block(orphan: ClauseBlock, opposite_block: ClauseBlock) -> tuple[bool, float, str]:
+    if not _page_near_ranges(orphan, opposite_block, threshold=1):
         return False, 0.0, "far_page"
-    if _is_non_body_signature_block(right_block):
+    if _is_non_body_signature_block(opposite_block):
         return False, 0.0, "signature_block"
-    if not _safe_same_region(child, right_block):
+    if not _safe_same_region(orphan, opposite_block):
         return False, 0.0, "different_region"
 
-    child_text = _body_text_for_compare(child.text or "")
-    parent_text = _body_text_for_compare(right_block.text or "")
-    if not child_text or not parent_text:
+    orphan_text = _body_text_for_compare(orphan.text or "")
+    opposite_text = _body_text_for_compare(opposite_block.text or "")
+    if not orphan_text or not opposite_text:
         return False, 0.0, "empty_text"
 
-    child_no = _canonical_clause_no(child.clause_no or "")
-    right_no = _canonical_clause_no(right_block.clause_no or "")
-    child_parent = _canonical_clause_no(getattr(child, "parent_no", None) or get_parent_clause_no(child_no) or "")
-    right_parent = _canonical_clause_no(getattr(right_block, "parent_no", None) or get_parent_clause_no(right_no) or "")
+    orphan_no = _canonical_clause_no(orphan.clause_no or "")
+    opposite_no = _canonical_clause_no(opposite_block.clause_no or "")
+    orphan_parent = _canonical_clause_no(getattr(orphan, "parent_no", None) or get_parent_clause_no(orphan_no) or "")
+    opposite_parent = _canonical_clause_no(getattr(opposite_block, "parent_no", None) or get_parent_clause_no(opposite_no) or "")
 
     relation = 0.0
     relation_reason = ""
-    if child_parent and right_no == child_parent:
-        relation, relation_reason = 0.95, "right_is_direct_parent"
-    elif child_parent and right_parent == child_parent:
+    if orphan_parent and opposite_no == orphan_parent:
+        relation, relation_reason = 0.95, "opposite_is_direct_parent"
+    elif orphan_parent and opposite_parent == orphan_parent:
         relation, relation_reason = 0.88, "same_parent"
-    elif right_no and child_no.startswith(right_no + "."):
-        relation, relation_reason = 0.90, "right_decimal_parent"
-    elif child_no and child_no in parent_text:
-        relation, relation_reason = 0.82, "child_no_in_right_text"
-    elif child_parent and child_parent in parent_text:
-        relation, relation_reason = 0.78, "parent_no_in_right_text"
+    elif opposite_no and orphan_no.startswith(opposite_no + "."):
+        relation, relation_reason = 0.90, "opposite_decimal_parent"
+    elif orphan_no and orphan_no in opposite_text:
+        relation, relation_reason = 0.82, "orphan_no_in_opposite_text"
+    elif orphan_parent and orphan_parent in opposite_text:
+        relation, relation_reason = 0.78, "parent_no_in_opposite_text"
+    else:
+        for orphan_probe in _core_probe_variants(orphan_text, orphan.title or ""):
+            if orphan_probe and len(orphan_probe) >= 16 and orphan_probe in opposite_text:
+                relation, relation_reason = 0.80, "orphan_core_text_in_opposite"
+                break
 
     if relation <= 0:
         return False, 0.0, "no_parent_relation"
 
-    coverage, coverage_reason = _text_coverage_score(child, right_block)
+    coverage, coverage_reason = _text_coverage_score(orphan, opposite_block)
     if coverage <= 0:
         return False, 0.0, coverage_reason
     score = min(0.92, relation * 0.35 + coverage * 0.65)
@@ -2819,9 +2882,9 @@ def _text_coverage_score(child: ClauseBlock, parent: ClauseBlock) -> tuple[float
     if len(child_text) <= 120 and child_text in parent_text:
         return 0.90, "child_text_contained"
 
-    probe = _core_probe(child_text)
-    if probe and probe in parent_text:
-        return 0.88, "core_probe_contained"
+    for probe in _core_probe_variants(child_text, child.title or ""):
+        if probe and probe in parent_text:
+            return 0.88, "core_probe_contained"
 
     sim = similarity(child_text[:500], parent_text[:800])
     if sim >= 0.80:
@@ -2840,10 +2903,58 @@ def _core_probe(text: str) -> str:
     if not text:
         return ""
     # 去掉开头条款编号，避免只靠编号命中。
-    cleaned = re.sub(r"^(?:第[一二三四五六七八九十百]+条|附件[一二三四五六七八九十\d-]+|\d{1,3}(?:\.\d{1,3})+|[（(]?\d{1,2}[）)]?|[一二三四五六七八九十]+)[.、:：\s]?", "", text)
+    cleaned = re.sub(r"^(?:第[一二三四五六七八九十百]+条|附件[一二三四五六七八九十\d-]+|\d{1,3}(?:\.\d{1,3})+|[（(]?\d{1,3}[）)]?|[一二三四五六七八九十]+)[.、:：\s]?", "", text)
     if len(cleaned) < 20:
         return cleaned
     return cleaned[:120]
+
+
+def _core_probe_variants(text: str, title: str = "") -> list[str]:
+    """生成用于覆盖判断的核心片段候选。
+
+    结构化 OCR 有时保留正文、不保留标题，而文本型 PDF 会把编号+标题+正文
+    拼在同一个 ClauseBlock 里，例如 ``37.争议 发包人与承包人...``。
+    只用 _core_probe 会得到 ``争议发包人与...``，无法命中对侧大块里的
+    ``发包人与...``。这里额外生成“去掉标题词后的正文片段”。
+    """
+    norm_text = normalize_for_compare(text or "")
+    norm_title = normalize_for_compare(title or "")
+    probes: list[str] = []
+
+    first = _core_probe(norm_text)
+    if first:
+        probes.append(first)
+
+    title_core = _core_probe(norm_title)
+    candidates = [norm_title, title_core]
+    for candidate in candidates:
+        candidate = (candidate or "").strip()
+        if not candidate:
+            continue
+        if norm_text.startswith(candidate):
+            stripped = norm_text[len(candidate):].strip()
+        elif first.startswith(candidate):
+            stripped = first[len(candidate):].strip()
+        else:
+            continue
+        if stripped:
+            probes.append(stripped[:120])
+
+    # 兜底：如果开头是很短的中文标题词，后面紧跟明显正文，也给一个去标题候选。
+    # 例如“争议发包人与承包人...”“合同生效与终止双方在协议书中...”
+    m = re.match(r"^[一二三四五六七八九十百\w]{2,12}(?=(发包人|承包人|双方|合同|工程|本合同|当事人))", first)
+    if m:
+        stripped = first[m.end():].strip()
+        if stripped:
+            probes.append(stripped[:120])
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for probe in probes:
+        if probe and probe not in seen:
+            seen.add(probe)
+            deduped.append(probe)
+    return deduped
 
 
 def _body_text_for_compare(text: str) -> str:

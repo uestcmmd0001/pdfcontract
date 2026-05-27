@@ -37,6 +37,9 @@ def judge_pairs_with_llm(
     client: QwenClient,
     cache: FileCache,
     max_pairs: int = 0,
+    truncation_flags: dict | None = None,
+    truncation_repairs: dict | None = None,
+    orphan_presence_repairs: dict | None = None,
 ) -> list[LLMJudgeResult]:
     """
     对匹配对调用 LLM 做语义判断。
@@ -62,7 +65,11 @@ def judge_pairs_with_llm(
     results: list[LLMJudgeResult] = []
     for pair in pairs:
         if pair.pair_id in call_ids:
-            result = _judge_pair(pair, left_map, right_map, evidence_map, client, cache)
+            result = _judge_pair(
+                pair, left_map, right_map, evidence_map, client, cache,
+                truncation_flags or {}, truncation_repairs or {},
+                orphan_presence_repairs or {},
+            )
         else:
             result = LLMJudgeResult(
                 pair_id=pair.pair_id,
@@ -85,10 +92,42 @@ def _judge_pair(
     evidence_map: dict[str, list[EvidenceItem]],
     client: QwenClient,
     cache: FileCache,
+    truncation_flags: dict | None = None,
+    truncation_repairs: dict | None = None,
+    orphan_presence_repairs: dict | None = None,
 ) -> LLMJudgeResult:
 
     # 缺失/新增直接生成结果
     if pair.match_type == "missing_in_right":
+        presence_repair = (orphan_presence_repairs or {}).get(pair.pair_id)
+        if presence_repair:
+            from pmod.processing.orphan_presence_repairer import (
+                repair_is_present_and_consistent,
+                repair_issue_summary,
+                repair_status,
+            )
+
+            status = repair_status(presence_repair)
+            if repair_is_present_and_consistent(presence_repair):
+                return LLMJudgeResult(
+                    pair_id=pair.pair_id,
+                    is_different=False,
+                    diff_type="无差异",
+                    severity="none",
+                    summary="缺失项已在对侧PDF原图局部区域找到可见对应文字，判定为OCR/切块漏识别而非合同缺失。",
+                    diff_confidence=0.90,
+                    need_human_review=False,
+                )
+            if status in ("unreadable", "error"):
+                return LLMJudgeResult(
+                    pair_id=pair.pair_id,
+                    is_different=True,
+                    diff_type="系统解析异常/局部可见性核验",
+                    severity="low",
+                    summary=repair_issue_summary(presence_repair),
+                    diff_confidence=0.85,
+                    need_human_review=True,
+                )
         lc = left_map.get(pair.left_clause_id or "")
         return LLMJudgeResult(
             pair_id=pair.pair_id,
@@ -101,6 +140,35 @@ def _judge_pair(
         )
 
     if pair.match_type == "extra_in_right":
+        presence_repair = (orphan_presence_repairs or {}).get(pair.pair_id)
+        if presence_repair:
+            from pmod.processing.orphan_presence_repairer import (
+                repair_is_present_and_consistent,
+                repair_issue_summary,
+                repair_status,
+            )
+
+            status = repair_status(presence_repair)
+            if repair_is_present_and_consistent(presence_repair):
+                return LLMJudgeResult(
+                    pair_id=pair.pair_id,
+                    is_different=False,
+                    diff_type="无差异",
+                    severity="none",
+                    summary="新增项已在对侧PDF原图局部区域找到可见对应文字，判定为OCR/切块漏识别而非合同新增。",
+                    diff_confidence=0.90,
+                    need_human_review=False,
+                )
+            if status in ("unreadable", "error"):
+                return LLMJudgeResult(
+                    pair_id=pair.pair_id,
+                    is_different=True,
+                    diff_type="系统解析异常/局部可见性核验",
+                    severity="low",
+                    summary=repair_issue_summary(presence_repair),
+                    diff_confidence=0.85,
+                    need_human_review=True,
+                )
         rc = right_map.get(pair.right_clause_id or "")
         return LLMJudgeResult(
             pair_id=pair.pair_id,
@@ -192,9 +260,42 @@ def _judge_pair(
     if not lc or not rc:
         return _fallback(pair.pair_id, "条款数据缺失")
 
+    repair_result = (truncation_repairs or {}).get(pair.pair_id)
+    if repair_result:
+        from pmod.processing.truncation_repairer import (
+            repair_is_consistent,
+            repair_status,
+        )
+
+        status = repair_status(repair_result)
+        if status == "continued_text_found" and repair_is_consistent(repair_result):
+            return LLMJudgeResult(
+                pair_id=pair.pair_id,
+                is_different=False,
+                diff_type="无差异",
+                severity="none",
+                summary="疑似OCR截断已通过局部扩展识别修复，修复文本与对侧一致。",
+                diff_confidence=0.92,
+                need_human_review=False,
+            )
+        if status in ("unreadable", "error"):
+            return LLMJudgeResult(
+                pair_id=pair.pair_id,
+                is_different=True,
+                diff_type="系统解析异常/局部区域不可读",
+                severity="low",
+                summary="疑似OCR截断已做局部扩展识别，但局部区域仍不可读或修复失败，需人工核查原PDF。",
+                diff_confidence=0.88,
+                need_human_review=True,
+            )
+
     l_text = lc.text or ""
     r_text = rc.text or ""
     prompt_l_text, prompt_r_text, crop_note = _texts_for_prompt(pair, lc, rc)
+    repair_note = _apply_truncation_repair_to_prompt(
+        pair.pair_id, repair_result, prompt_l_text, prompt_r_text
+    )
+    prompt_l_text, prompt_r_text, repair_note_text = repair_note
 
     # 高相似度且无证据差异时跳过 LLM
     evidence = evidence_map.get(pair.pair_id, [])
@@ -213,6 +314,11 @@ def _judge_pair(
     evidence_summary = _format_evidence(evidence) or "无字段证据"
     if crop_note:
         evidence_summary = f"{evidence_summary}\n- 匹配裁剪提示: {crop_note}"
+    if repair_note_text:
+        evidence_summary = f"{evidence_summary}\n- OCR截断局部修复: {repair_note_text}"
+    truncation_hint = _format_truncation_hint(pair.pair_id, truncation_flags or {})
+    if truncation_hint:
+        evidence_summary = f"{evidence_summary}\n{truncation_hint}"
 
     cache_key = FileCache.make_key(
         prompt_l_text[:500], prompt_r_text[:500], evidence_summary, SEMANTIC_JUDGE_PROMPT_VERSION
@@ -310,6 +416,73 @@ def _texts_for_prompt(
             return cropped, r_text, "左侧为父块或合并块，已按右侧条款编号/标题裁剪相关子段供语义判断。"
 
     return l_text, r_text, ""
+
+
+def _format_truncation_hint(pair_id: str, truncation_flags: dict) -> str:
+    flag = truncation_flags.get(pair_id) if truncation_flags else None
+    if not flag:
+        return ""
+    if hasattr(flag, "__dataclass_fields__"):
+        suspected = getattr(flag, "suspected", False)
+        short_side = getattr(flag, "short_side", "")
+        ratio = getattr(flag, "length_ratio", 0)
+        reason = getattr(flag, "reason", "")
+    elif isinstance(flag, dict):
+        suspected = bool(flag.get("suspected"))
+        short_side = flag.get("short_side", "")
+        ratio = flag.get("length_ratio", 0)
+        reason = flag.get("reason", "")
+    else:
+        return ""
+    if not suspected:
+        return ""
+    return (
+        "- 系统截断提示: 本匹配对已被规则标记为疑似OCR跨页/页底截断"
+        f"（短侧={short_side}, 长度比例={ratio}, 原因={reason}）。"
+        "请只比较两侧共同可见且可确认的文本部分；不要仅因短侧缺少后半句就判定合同正文缺失、删除或实质变化。"
+        "如果共同可见部分一致，且差异只来自短侧截断后的不可见内容，请输出 diff_type=\"系统解析异常/OCR截断\"，"
+        "severity=\"low\"，need_human_review=true。"
+    )
+
+
+def _apply_truncation_repair_to_prompt(
+    pair_id: str,
+    repair_result,
+    left_text: str,
+    right_text: str,
+) -> tuple[str, str, str]:
+    if not repair_result:
+        return left_text, right_text, ""
+    if hasattr(repair_result, "__dataclass_fields__"):
+        status = getattr(repair_result, "status", "")
+        side = getattr(repair_result, "side", "")
+        repaired_text = getattr(repair_result, "repaired_text", "") or ""
+        confidence = getattr(repair_result, "confidence", 0)
+        consistency = getattr(repair_result, "consistency", "")
+    elif isinstance(repair_result, dict):
+        status = repair_result.get("status") or ""
+        side = repair_result.get("side") or ""
+        repaired_text = repair_result.get("repaired_text") or ""
+        confidence = repair_result.get("confidence") or 0
+        consistency = repair_result.get("consistency") or ""
+    else:
+        return left_text, right_text, ""
+
+    if status != "continued_text_found" or not repaired_text:
+        if status in ("clear_absence", "unreadable", "error"):
+            return left_text, right_text, f"局部扩展识别状态={status}，未替换原文。"
+        return left_text, right_text, ""
+
+    note = (
+        f"pair={pair_id} 的短侧已用局部截图重新识别，状态={status}，"
+        f"置信度={confidence}，一致性={consistency}。"
+        "以下短侧文本已替换为局部识别文本；仍只按可见文本判断。"
+    )
+    if side == "left":
+        return repaired_text, right_text, note
+    if side == "right":
+        return left_text, repaired_text, note
+    return left_text, right_text, note
 
 
 def _extract_related_segment(big_text: str, small_clause: ClauseBlock) -> str:
