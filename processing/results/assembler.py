@@ -3,7 +3,7 @@ from __future__ import annotations
 """Assemble LLM pair judgments into final DiffResult objects."""
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from pmod.processing.results.key_fields import (
@@ -37,10 +37,13 @@ def merge_results(
     orphan_presence_repairs=None,
     evidence_subset_repairs=None,
     evidence_map=None,
+    include_suppressed: bool = False,
 ):
     llm_map = {r.pair_id: r for r in llm_results}
     diff_results = []
+    suppressed_diffs = []
     diff_counter = 0
+    suppressed_counter = 0
 
     for pair in pairs:
         llm = llm_map.get(pair.pair_id)
@@ -49,15 +52,52 @@ def merge_results(
 
         lc = left_map.get(pair.left_clause_id or "")
         rc = right_map.get(pair.right_clause_id or "")
+        evidence_items = evidence_map.get(pair.pair_id, []) if evidence_map else []
 
         if _should_suppress_repaired_truncation(pair, truncation_repairs or {}):
             logger.info(f"OCR截断局部修复一致，跳过报告: {pair.pair_id}")
+            suppressed_counter += 1
+            suppressed_diffs.append(_build_suppressed_diff(
+                suppressed_id=f"suppressed_{suppressed_counter:04d}",
+                pair=pair,
+                lc=lc,
+                rc=rc,
+                llm=llm,
+                evidence_items=evidence_items,
+                suppressed_by="local_truncation_repair_verified",
+                reason="OCR截断局部扩展识别已找到续文，且修复文本与对侧一致",
+                details={"repair": _plain((truncation_repairs or {}).get(pair.pair_id))},
+            ))
             continue
         if _should_suppress_orphan_presence(pair, orphan_presence_repairs or {}):
             logger.info(f"落单项局部可见性核验一致，跳过报告: {pair.pair_id}")
+            suppressed_counter += 1
+            suppressed_diffs.append(_build_suppressed_diff(
+                suppressed_id=f"suppressed_{suppressed_counter:04d}",
+                pair=pair,
+                lc=lc,
+                rc=rc,
+                llm=llm,
+                evidence_items=evidence_items,
+                suppressed_by="orphan_presence_verified",
+                reason="落单缺失/新增项已在对侧PDF原图局部区域找到可见对应文字，且与本侧条款一致",
+                details={"repair": _plain((orphan_presence_repairs or {}).get(pair.pair_id))},
+            ))
             continue
         if _should_suppress_evidence_subset(pair, evidence_subset_repairs or {}):
             logger.info(f"关键字段子集局部核验一致，跳过报告: {pair.pair_id}")
+            suppressed_counter += 1
+            suppressed_diffs.append(_build_suppressed_diff(
+                suppressed_id=f"suppressed_{suppressed_counter:04d}",
+                pair=pair,
+                lc=lc,
+                rc=rc,
+                llm=llm,
+                evidence_items=evidence_items,
+                suppressed_by="evidence_subset_verified",
+                reason="关键字段疑似OCR漏抽，已在原PDF局部图像中找到对应字段且与对侧一致",
+                details={"repair": _plain((evidence_subset_repairs or {}).get(pair.pair_id))},
+            ))
             continue
 
         diff_counter += 1
@@ -67,7 +107,7 @@ def merge_results(
             lc=lc,
             rc=rc,
             llm=llm,
-            evidence_items=(evidence_map.get(pair.pair_id, []) if evidence_map else []),
+            evidence_items=evidence_items,
             ext_thr=ext_thr,
             match_thr=match_thr,
             diff_thr=diff_thr,
@@ -88,6 +128,8 @@ def merge_results(
         _finalize_result_layer(candidate)
         diff_results.append(_to_diff_result(candidate))
 
+    if include_suppressed:
+        return diff_results, suppressed_diffs
     return diff_results
 
 
@@ -95,6 +137,59 @@ def _should_skip_llm_result(llm) -> bool:
     if not llm or not llm.is_different:
         return True
     return llm.diff_type in ("无差异", "未调用LLM", "未调用LLM（干跑）")
+
+
+def _plain(value):
+    if hasattr(value, "__dataclass_fields__"):
+        return asdict(value)
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    if isinstance(value, tuple):
+        return [_plain(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    return value
+
+
+def _clause_pages(clause) -> list[int]:
+    if not clause:
+        return []
+    return list(range(clause.page_start, clause.page_end + 1))
+
+
+def _build_suppressed_diff(
+    *,
+    suppressed_id: str,
+    pair,
+    lc,
+    rc,
+    llm,
+    evidence_items,
+    suppressed_by: str,
+    reason: str,
+    details: dict | None = None,
+):
+    from pmod.models.schemas import SuppressedDiff
+
+    return SuppressedDiff(
+        suppressed_id=suppressed_id,
+        pair_id=pair.pair_id,
+        left_clause_id=pair.left_clause_id,
+        right_clause_id=pair.right_clause_id,
+        suppressed_by=suppressed_by,
+        reason=reason,
+        source_layer="suppressed",
+        diff_type=getattr(llm, "diff_type", "") or "",
+        severity=getattr(llm, "severity", "") or "",
+        left_pages=_clause_pages(lc),
+        right_pages=_clause_pages(rc),
+        left_text=(getattr(lc, "text", "") or "") if lc else "",
+        right_text=(getattr(rc, "text", "") or "") if rc else "",
+        match_confidence=round(pair.match_confidence, 4) if pair.match_confidence is not None else None,
+        diff_confidence=round(getattr(llm, "diff_confidence", 0.0) or 0.0, 4) if llm else None,
+        evidence=[_plain(item) for item in (evidence_items or [])],
+        details=details or {},
+    )
 
 
 @dataclass

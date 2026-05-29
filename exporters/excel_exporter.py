@@ -5,7 +5,7 @@ import logging
 from dataclasses import asdict
 from pathlib import Path
 
-from pmod.models.schemas import DiffResult
+from pmod.models.schemas import DiffResult, SuppressedDiff
 
 logger = logging.getLogger("pdf_compare")
 
@@ -34,6 +34,14 @@ _HEADERS = [
     "diff_id", "pair_id",
 ]
 
+_SUPPRESSED_HEADERS = [
+    "序号", "抑制规则", "抑制原因", "原差异类型", "原严重程度",
+    "左侧页码", "右侧页码",
+    "左侧原文", "右侧原文",
+    "匹配置信度", "判断置信度",
+    "suppressed_id", "pair_id", "left_clause_id", "right_clause_id",
+]
+
 
 def export_excel(run_dir: str | Path, diff_results: list[DiffResult]) -> Path:
     output_path = Path(run_dir) / "output" / "diff_results.xlsx"
@@ -57,7 +65,11 @@ def export_excel(run_dir: str | Path, diff_results: list[DiffResult]) -> Path:
     return output_path
 
 
-def export_diagnostics_excel(run_dir: str | Path, diff_results: list[DiffResult]) -> Path:
+def export_diagnostics_excel(
+    run_dir: str | Path,
+    diff_results: list[DiffResult],
+    suppressed_diffs: list[SuppressedDiff] | None = None,
+) -> Path:
     output_path = Path(run_dir) / "output" / "diff_diagnostics.xlsx"
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -73,11 +85,53 @@ def export_diagnostics_excel(run_dir: str | Path, diff_results: list[DiffResult]
     _write_sheet(wb.create_sheet("确认差异"), [d for d in diff_results if d.result_layer == "confirmed_diff"])
     _write_sheet(wb.create_sheet("需人工复核"), [d for d in diff_results if d.result_layer == "review_item"])
     _write_sheet(wb.create_sheet("解析异常"), [d for d in diff_results if d.result_layer == "parsing_issue"])
+    _write_suppressed_sheet(wb.create_sheet("被抑制项"), suppressed_diffs or [])
     _write_sheet(wb.create_sheet("全部结果"), diff_results)
 
     wb.save(str(output_path))
     logger.info(f"诊断 Excel 导出完成: {output_path} ({len(diff_results)} 条内部结果)")
     return output_path
+
+
+def _write_suppressed_sheet(ws, suppressed_diffs: list[SuppressedDiff]) -> None:
+    header_font = Font(bold=True)
+    for col, header in enumerate(_SUPPRESSED_HEADERS, start=1):
+        cell = ws.cell(row=1, column=col, value=header)
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", wrap_text=True)
+
+    fill = PatternFill(start_color="D9EAD3", end_color="D9EAD3", fill_type="solid")
+    for row_idx, diff in enumerate(suppressed_diffs, start=2):
+        left_pages_str = ",".join(str(p) for p in diff.left_pages) if diff.left_pages else ""
+        right_pages_str = ",".join(str(p) for p in diff.right_pages) if diff.right_pages else ""
+        row_data = [
+            row_idx - 1,
+            diff.suppressed_by,
+            diff.reason,
+            diff.diff_type,
+            _severity_label(diff.severity),
+            left_pages_str,
+            right_pages_str,
+            diff.left_text[:500] if diff.left_text else "",
+            diff.right_text[:500] if diff.right_text else "",
+            round(diff.match_confidence, 3) if diff.match_confidence is not None else "",
+            round(diff.diff_confidence, 3) if diff.diff_confidence is not None else "",
+            diff.suppressed_id,
+            diff.pair_id,
+            diff.left_clause_id or "",
+            diff.right_clause_id or "",
+        ]
+
+        for col, value in enumerate(row_data, start=1):
+            cell = ws.cell(row=row_idx, column=col, value=value)
+            cell.fill = fill
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+
+    col_widths = [6, 28, 48, 18, 10, 10, 10, 50, 50, 12, 12, 20, 20, 24, 24]
+    for col, width in enumerate(col_widths, start=1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(col)].width = width
+
+    ws.freeze_panes = "A2"
 
 
 def _write_sheet(ws, diff_results: list[DiffResult]) -> None:

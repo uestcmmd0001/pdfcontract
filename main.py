@@ -393,7 +393,7 @@ def main():
     match_thr = float(proc.get("match_confidence_threshold", 0.75))
     diff_thr = float(proc.get("diff_confidence_threshold", 0.70))
 
-    diff_results = _merge_results(
+    diff_results, suppressed_diffs = _merge_results(
         pairs, left_map, right_map, llm_results,
         ext_thr, match_thr, diff_thr,
         parse_issues=_parse_issues,
@@ -402,6 +402,7 @@ def main():
         orphan_presence_repairs=orphan_presence_repairs,
         evidence_subset_repairs=evidence_subset_repairs,
         evidence_map=evidence_map,
+        include_suppressed=True,
     )
     diff_results.extend(_build_parse_issue_results(_parse_issues, start_index=len(diff_results)))
 
@@ -409,8 +410,9 @@ def main():
     from pmod.exporters.excel_exporter import export_diagnostics_excel, export_excel
 
     save_output(run_dir, "diff_results.json", diff_results)
+    save_output(run_dir, "suppressed_diffs.json", suppressed_diffs)
     export_excel(run_dir, diff_results)
-    export_diagnostics_excel(run_dir, diff_results)
+    export_diagnostics_excel(run_dir, diff_results, suppressed_diffs=suppressed_diffs)
 
     logger.info("=" * 60)
     logger.info("比对完成！")

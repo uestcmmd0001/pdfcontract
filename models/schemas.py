@@ -101,3 +101,25 @@ class DiffResult:
     need_human_review: bool
     review_reasons: list[str] = field(default_factory=list)
     result_layer: str = "review_item"    # confirmed_diff / review_item / merged_item / parsing_issue
+
+
+@dataclass
+class SuppressedDiff:
+    """被系统规则抑制的候选差异，用于开发诊断和审计追踪。"""
+    suppressed_id: str
+    pair_id: str
+    left_clause_id: Optional[str]
+    right_clause_id: Optional[str]
+    suppressed_by: str
+    reason: str
+    source_layer: str
+    diff_type: str
+    severity: str
+    left_pages: list[int]
+    right_pages: list[int]
+    left_text: str
+    right_text: str
+    match_confidence: Optional[float]
+    diff_confidence: Optional[float]
+    evidence: list[dict] = field(default_factory=list)
+    details: dict = field(default_factory=dict)

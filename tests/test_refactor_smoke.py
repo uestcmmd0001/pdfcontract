@@ -230,6 +230,52 @@ class RefactorSmokeTest(unittest.TestCase):
 
         self.assertEqual(results, [])
 
+    def test_suppressed_audit_is_emitted_for_verified_ocr_miss(self):
+        left = self._clause("left_001", "left", "支付比例为97%、3%、0.1%")
+        right = self._clause("right_scl_001", "right", "支付比例为97%、3%")
+        right.source_blocks = ["right_scl_001"]
+        pair = MatchedPair(
+            pair_id="pair_subset_audit",
+            left_clause_id=left.clause_id,
+            right_clause_id=right.clause_id,
+            match_type="clause_no",
+            match_score=0.90,
+            match_confidence=0.90,
+        )
+
+        results, suppressed = merge_results(
+            [pair],
+            {left.clause_id: left},
+            {right.clause_id: right},
+            [self._llm(pair.pair_id, summary="百分比缺失")],
+            ext_thr=0.75,
+            match_thr=0.75,
+            diff_thr=0.70,
+            evidence_map={
+                pair.pair_id: [
+                    {"field": "percentage", "left_value": "97%、3%、0.1%", "right_value": "97%、3%"}
+                ]
+            },
+            evidence_subset_repairs={
+                pair.pair_id: {
+                    "status": "found",
+                    "verified_consistent": True,
+                    "target_side": "right",
+                    "pages": [1],
+                    "missing_values": ["0.1%"],
+                }
+            },
+            include_suppressed=True,
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(suppressed), 1)
+        self.assertEqual(suppressed[0].pair_id, pair.pair_id)
+        self.assertEqual(suppressed[0].suppressed_by, "evidence_subset_verified")
+        self.assertEqual(suppressed[0].left_pages, [1])
+        self.assertEqual(suppressed[0].right_pages, [1])
+        self.assertEqual(suppressed[0].evidence[0]["field"], "percentage")
+
     def test_key_field_subset_unreadable_beats_confirmed_diff(self):
         left = self._clause("left_001", "left", "支付比例为97%、3%、0.1%")
         right = self._clause("right_scl_001", "right", "支付比例为97%、3%")
