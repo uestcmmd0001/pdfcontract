@@ -319,6 +319,105 @@ class RefactorSmokeTest(unittest.TestCase):
         self.assertEqual(results[0].result_layer, "parsing_issue")
         self.assertEqual(results[0].diff_type, "系统解析异常/关键字段OCR漏抽核验")
 
+    def test_number_only_identical_text_is_suppressed_with_audit(self):
+        left = self._clause(
+            "left_number",
+            "left",
+            "(11)园区物业公司为北京金诺威物业管理公司,管理要求经发包人审批后实施.",
+            clause_no="(11)",
+        )
+        right = self._clause(
+            "right_number",
+            "right",
+            "（2）园区物业公司为北京金诺威物业管理公司，管理要求经发包人审批后实施。",
+            clause_no="（2）",
+        )
+        pair = MatchedPair(
+            pair_id="pair_number_only",
+            left_clause_id=left.clause_id,
+            right_clause_id=right.clause_id,
+            match_type="text",
+            match_score=0.89,
+            match_confidence=0.85,
+        )
+        llm = self._llm(
+            pair.pair_id,
+            diff_type="非实质差异",
+            severity="low",
+            summary="条款编号不同，但正文内容完全一致。",
+        )
+        llm.details = [{"field": "条款编号", "left_value": "(11)", "right_value": "（2）"}]
+
+        results, suppressed = merge_results(
+            [pair],
+            {left.clause_id: left},
+            {right.clause_id: right},
+            [llm],
+            ext_thr=0.75,
+            match_thr=0.75,
+            diff_thr=0.70,
+            include_suppressed=True,
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(suppressed), 1)
+        self.assertEqual(suppressed[0].suppressed_by, "number_only_text_identical")
+
+    def test_parent_group_covered_low_confidence_noise_is_suppressed_with_audit(self):
+        left_parent = self._clause("left_44", "left", "44.合同生效与终止", clause_no="44")
+        left_child_1 = self._clause("left_44_1", "left", "44.1 双方在协议书中约定合同生效方式.", clause_no="44.1")
+        left_child_2 = self._clause(
+            "left_44_2",
+            "left",
+            "44.2 合同双方履行合同全部义务,竣工结算价款支付完毕,本合同即告终止.",
+            clause_no="44.2",
+        )
+        right_parent = self._clause(
+            "right_44",
+            "right",
+            "44. 合同生效与终止\n"
+            "双方在协议书中约定合同生效方式。\n"
+            "合同双方履行合同全部义务，竣工结算价款支付完毕，本合同即告终止。\n"
+            "合同的权利义务终止后，发包人与承包人应当遵循诚实信用原则。",
+            clause_no="44",
+        )
+        pairs = [
+            MatchedPair("pair_44", left_parent.clause_id, right_parent.clause_id, "covered_by_parent", 0.92, 0.85, True),
+            MatchedPair("pair_44_1", left_child_1.clause_id, right_parent.clause_id, "covered_by_parent", 0.91, 0.85, True),
+            MatchedPair("pair_44_2", left_child_2.clause_id, right_parent.clause_id, "low_confidence", 0.67, 0.65, True),
+        ]
+        llms = [
+            LLMJudgeResult(pairs[0].pair_id, True, "已被父条款覆盖，需复核", "low", "父条款覆盖", diff_confidence=0.85),
+            LLMJudgeResult(pairs[1].pair_id, True, "已被父条款覆盖，需复核", "low", "父条款覆盖", diff_confidence=0.85),
+            self._llm(
+                pairs[2].pair_id,
+                diff_type="非实质差异",
+                severity="low",
+                summary="右侧父条款包含附随义务条款，左侧无此内容。",
+            ),
+        ]
+
+        results, suppressed = merge_results(
+            pairs,
+            {
+                left_parent.clause_id: left_parent,
+                left_child_1.clause_id: left_child_1,
+                left_child_2.clause_id: left_child_2,
+            },
+            {right_parent.clause_id: right_parent},
+            llms,
+            ext_thr=0.75,
+            match_thr=0.75,
+            diff_thr=0.70,
+            include_suppressed=True,
+        )
+
+        self.assertNotIn("pair_44_2", {r.pair_id for r in results})
+        self.assertIn("pair_44_2", {s.pair_id for s in suppressed})
+        record = next(s for s in suppressed if s.pair_id == "pair_44_2")
+        self.assertEqual(record.suppressed_by, "parent_group_covered")
+        self.assertEqual(record.details["parent_clause_id"], right_parent.clause_id)
+
     def test_evidence_subset_detector_is_side_agnostic_and_ignores_large_attachment_party_gap(self):
         left = self._clause("left_001", "left", "支付比例为97%、3%")
         right = self._clause("right_scl_001", "right", "支付比例为97%、3%、0.1%")

@@ -3,6 +3,8 @@ from __future__ import annotations
 """Assemble LLM pair judgments into final DiffResult objects."""
 
 import logging
+import re
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -44,6 +46,7 @@ def merge_results(
     suppressed_diffs = []
     diff_counter = 0
     suppressed_counter = 0
+    parent_cover_groups = _detect_parent_group_cover_pairs(pairs, left_map, right_map)
 
     for pair in pairs:
         llm = llm_map.get(pair.pair_id)
@@ -100,9 +103,8 @@ def merge_results(
             ))
             continue
 
-        diff_counter += 1
         candidate = _build_candidate(
-            diff_id=f"diff_{diff_counter:04d}",
+            diff_id=f"diff_{diff_counter + 1:04d}",
             pair=pair,
             lc=lc,
             rc=rc,
@@ -126,6 +128,24 @@ def merge_results(
         _apply_layer_postprocess(candidate)
         _apply_toc_mismatch_fallback(candidate, left_map, right_map)
         _finalize_result_layer(candidate)
+        suppression = _postprocess_suppression(candidate, parent_cover_groups)
+        if suppression:
+            suppressed_counter += 1
+            suppressed_diffs.append(_build_suppressed_diff_from_candidate(
+                suppressed_id=f"suppressed_{suppressed_counter:04d}",
+                candidate=candidate,
+                suppressed_by=suppression["suppressed_by"],
+                reason=suppression["reason"],
+                details=suppression.get("details") or {},
+            ))
+            logger.info(
+                "候选差异被规则抑制: %s (%s)",
+                pair.pair_id,
+                suppression["suppressed_by"],
+            )
+            continue
+
+        diff_counter += 1
         diff_results.append(_to_diff_result(candidate))
 
     if include_suppressed:
@@ -189,6 +209,33 @@ def _build_suppressed_diff(
         diff_confidence=round(getattr(llm, "diff_confidence", 0.0) or 0.0, 4) if llm else None,
         evidence=[_plain(item) for item in (evidence_items or [])],
         details=details or {},
+    )
+
+
+def _build_suppressed_diff_from_candidate(
+    *,
+    suppressed_id: str,
+    candidate,
+    suppressed_by: str,
+    reason: str,
+    details: dict | None = None,
+):
+    return _build_suppressed_diff(
+        suppressed_id=suppressed_id,
+        pair=candidate.pair,
+        lc=candidate.lc,
+        rc=candidate.rc,
+        llm=candidate.llm,
+        evidence_items=candidate.evidence_items,
+        suppressed_by=suppressed_by,
+        reason=reason,
+        details={
+            "final_diff_type": candidate.final_diff_type,
+            "final_severity": candidate.final_severity,
+            "final_summary": candidate.final_summary,
+            "result_layer": candidate.result_layer,
+            **(details or {}),
+        },
     )
 
 
@@ -324,6 +371,155 @@ def _classify_candidate(candidate: DiffCandidate) -> str:
 def _append_review_reason(candidate: DiffCandidate, reason: str) -> None:
     if reason not in candidate.review_reasons:
         candidate.review_reasons.append(reason)
+
+
+def _postprocess_suppression(candidate: DiffCandidate, parent_cover_groups: dict[str, dict]) -> dict | None:
+    if candidate.key_field_conflict:
+        return None
+    if _is_number_only_text_identical(candidate):
+        return {
+            "suppressed_by": "number_only_text_identical",
+            "reason": "两侧正文归一化后一致，仅条款编号或编号格式不同，不作为合同差异输出",
+            "details": {
+                "left_clause_no": getattr(candidate.lc, "clause_no", None),
+                "right_clause_no": getattr(candidate.rc, "clause_no", None),
+            },
+        }
+    parent_group = parent_cover_groups.get(candidate.pair.pair_id)
+    if parent_group and _is_parent_group_cover_noise(candidate, parent_group):
+        return {
+            "suppressed_by": "parent_group_covered",
+            "reason": "一侧子条款正文已被对侧父/合并条款完整覆盖，且该父/合并条款已有归并诊断记录，不作为用户可见差异输出",
+            "details": parent_group,
+        }
+    return None
+
+
+def _is_number_only_text_identical(candidate: DiffCandidate) -> bool:
+    if not candidate.lc or not candidate.rc:
+        return False
+    if candidate.final_diff_type != "非实质差异":
+        return False
+    if candidate.result_layer not in ("confirmed_diff", "review_item"):
+        return False
+    if not _mentions_number_only_difference(candidate):
+        return False
+    left_body = _strip_leading_clause_no(candidate.left_text)
+    right_body = _strip_leading_clause_no(candidate.right_text)
+    if len(left_body) < 12 or len(right_body) < 12:
+        return False
+
+    from pmod.utils.text_utils import normalize_for_compare, similarity
+
+    left_norm = normalize_for_compare(left_body)
+    right_norm = normalize_for_compare(right_body)
+    if not left_norm or not right_norm:
+        return False
+    return left_norm == right_norm or similarity(left_body, right_body) >= 0.98
+
+
+def _mentions_number_only_difference(candidate: DiffCandidate) -> bool:
+    text = " ".join(
+        str(item or "")
+        for item in (
+            candidate.final_diff_type,
+            candidate.final_summary,
+            _plain(candidate.llm.details),
+        )
+    )
+    return "编号" in text and not any(
+        marker in text for marker in ("金额", "日期", "比例", "税率", "期限", "主体", "合同编号")
+    )
+
+
+_LEADING_CLAUSE_NO_RE = re.compile(
+    r"^\s*(?:"
+    r"第[一二三四五六七八九十百\d]+(?:部分|条)"
+    r"|附件[一二三四五六七八九十\d]+(?:[-－]\d+)?"
+    r"|[一二三四五六七八九十百]+[、．.]"
+    r"|\d{1,3}(?:\.\d{1,3}){0,3}[\.、]?"
+    r"|[（(]\d{1,3}[）)]"
+    r")\s*"
+)
+
+
+def _strip_leading_clause_no(text: str) -> str:
+    return _LEADING_CLAUSE_NO_RE.sub("", text or "", count=1).strip()
+
+
+def _detect_parent_group_cover_pairs(pairs, left_map, right_map) -> dict[str, dict]:
+    groups: dict[tuple[str, str], list] = defaultdict(list)
+    for pair in pairs:
+        if pair.left_clause_id and pair.right_clause_id:
+            groups[("left", pair.left_clause_id)].append(pair)
+            groups[("right", pair.right_clause_id)].append(pair)
+
+    covered: dict[str, dict] = {}
+    for (parent_side, parent_id), group in groups.items():
+        if len(group) < 2:
+            continue
+        parent_clause = (left_map if parent_side == "left" else right_map).get(parent_id)
+        if not parent_clause:
+            continue
+        child_side = "right" if parent_side == "left" else "left"
+        child_map = right_map if child_side == "right" else left_map
+        covered_pairs = [p for p in group if p.match_type == "covered_by_parent"]
+        if not covered_pairs:
+            continue
+        for pair in group:
+            if pair.match_type == "covered_by_parent":
+                continue
+            child_id = pair.right_clause_id if child_side == "right" else pair.left_clause_id
+            child_clause = child_map.get(child_id or "")
+            if not _child_clause_covered_by_parent_text(child_clause, parent_clause):
+                continue
+            covered[pair.pair_id] = {
+                "parent_side": parent_side,
+                "parent_clause_id": parent_id,
+                "child_side": child_side,
+                "child_clause_id": child_id,
+                "group_pair_ids": [p.pair_id for p in group],
+                "covered_by_parent_pair_ids": [p.pair_id for p in covered_pairs],
+            }
+    return covered
+
+
+def _child_clause_covered_by_parent_text(child_clause, parent_clause) -> bool:
+    if not child_clause or not parent_clause:
+        return False
+    child_text = _strip_leading_clause_no(getattr(child_clause, "text", "") or "")
+    parent_text = getattr(parent_clause, "text", "") or ""
+    if len(child_text.strip()) < 20:
+        return False
+
+    from pmod.utils.text_utils import normalize_for_compare, similarity
+
+    child_norm = normalize_for_compare(child_text)
+    parent_norm = normalize_for_compare(parent_text)
+    if not child_norm or not parent_norm:
+        return False
+    if child_norm in parent_norm:
+        return True
+    probe = child_norm[:max(30, min(len(child_norm), 120))]
+    if len(probe) >= 30 and probe in parent_norm:
+        return True
+    return similarity(child_norm[:300], parent_norm[:600]) >= 0.90
+
+
+def _is_parent_group_cover_noise(candidate: DiffCandidate, parent_group: dict) -> bool:
+    if not candidate.lc or not candidate.rc:
+        return False
+    if candidate.result_layer != "review_item":
+        return False
+    if candidate.final_severity == "high":
+        return False
+    if candidate.final_diff_type not in ("非实质差异", "已被父条款覆盖，需复核"):
+        suspicious = f"{candidate.final_diff_type} {candidate.final_summary}"
+        if not any(marker in suspicious for marker in ("父条款", "合并条款", "匹配", "复核")):
+            return False
+    child_clause = candidate.lc if parent_group.get("child_side") == "left" else candidate.rc
+    parent_clause = candidate.rc if parent_group.get("parent_side") == "right" else candidate.lc
+    return _child_clause_covered_by_parent_text(child_clause, parent_clause)
 
 
 def _apply_ocr_truncation_fragment_rule(candidate: DiffCandidate) -> None:
