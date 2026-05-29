@@ -41,6 +41,9 @@ def merge_results(
     evidence_map=None,
     include_suppressed: bool = False,
 ):
+    aligned_group_pair_ids = _detect_covered_parent_aligned_groups(
+        pairs, left_map, right_map, evidence_map or {}
+    )
     llm_map = {r.pair_id: r for r in llm_results}
     diff_results = []
     suppressed_diffs = []
@@ -100,6 +103,21 @@ def merge_results(
                 suppressed_by="evidence_subset_verified",
                 reason="关键字段疑似OCR漏抽，已在原PDF局部图像中找到对应字段且与对侧一致",
                 details={"repair": _plain((evidence_subset_repairs or {}).get(pair.pair_id))},
+            ))
+            continue
+        if pair.pair_id in aligned_group_pair_ids:
+            logger.info(f"父块覆盖组文本对齐，跳过报告: {pair.pair_id}")
+            suppressed_counter += 1
+            suppressed_diffs.append(_build_suppressed_diff(
+                suppressed_id=f"suppressed_{suppressed_counter:04d}",
+                pair=pair,
+                lc=lc,
+                rc=rc,
+                llm=llm,
+                evidence_items=evidence_items,
+                suppressed_by="covered_parent_text_aligned",
+                reason="一组子条款的拼接文本与对侧父块/合并块归一化后一致，确认是切块粒度差异不是合同差异",
+                details={"group": aligned_group_pair_ids[pair.pair_id]},
             ))
             continue
 
@@ -371,6 +389,184 @@ def _classify_candidate(candidate: DiffCandidate) -> str:
 def _append_review_reason(candidate: DiffCandidate, reason: str) -> None:
     if reason not in candidate.review_reasons:
         candidate.review_reasons.append(reason)
+
+
+def _detect_covered_parent_aligned_groups(pairs, left_map, right_map, evidence_map) -> dict[str, dict]:
+    result: dict[str, dict] = {}
+    result.update(_detect_covered_parent_aligned_groups_for_side(
+        pairs=pairs,
+        parent_side="right",
+        parent_map=right_map,
+        child_map=left_map,
+        evidence_map=evidence_map or {},
+    ))
+    result.update(_detect_covered_parent_aligned_groups_for_side(
+        pairs=pairs,
+        parent_side="left",
+        parent_map=left_map,
+        child_map=right_map,
+        evidence_map=evidence_map or {},
+    ))
+    return result
+
+
+def _detect_covered_parent_aligned_groups_for_side(
+    *,
+    pairs,
+    parent_side: str,
+    parent_map,
+    child_map,
+    evidence_map,
+) -> dict[str, dict]:
+    parent_attr = "right_clause_id" if parent_side == "right" else "left_clause_id"
+    child_attr = "left_clause_id" if parent_side == "right" else "right_clause_id"
+    child_side = "left" if parent_side == "right" else "right"
+
+    covered_groups: dict[str, list] = defaultdict(list)
+    all_pairs_by_parent: dict[str, list] = defaultdict(list)
+    for pair in pairs:
+        parent_id = getattr(pair, parent_attr, None)
+        child_id = getattr(pair, child_attr, None)
+        if not parent_id or not child_id:
+            continue
+        child_clause = child_map.get(child_id)
+        if _is_structure_title_clause(child_clause):
+            continue
+        all_pairs_by_parent[parent_id].append(pair)
+        if pair.match_type == "covered_by_parent":
+            covered_groups[parent_id].append(pair)
+
+    result: dict[str, dict] = {}
+    for parent_id, covered_pairs in covered_groups.items():
+        if len(covered_pairs) < 2:
+            continue
+        parent_clause = parent_map.get(parent_id)
+        if not parent_clause:
+            continue
+
+        context_pairs = _covered_parent_alignment_context_pairs(
+            all_pairs_by_parent.get(parent_id, []),
+            parent_clause,
+            child_map,
+            child_attr,
+        )
+        if len(context_pairs) < len(covered_pairs):
+            context_pairs = covered_pairs
+
+        if any(_has_key_field_conflict((evidence_map or {}).get(p.pair_id, []) or []) for p in context_pairs):
+            continue
+
+        child_clauses = [
+            child_map.get(getattr(pair, child_attr, None) or "")
+            for pair in context_pairs
+        ]
+        child_clauses = [c for c in child_clauses if c]
+        if len(child_clauses) < 2:
+            continue
+
+        ordered_children = sorted(child_clauses, key=lambda c: (c.page_start, c.clause_id))
+        concat_child = "\n".join((c.text or "") for c in ordered_children)
+        parent_text = getattr(parent_clause, "text", "") or ""
+
+        from pmod.utils.text_utils import normalize_for_compare, similarity
+
+        child_norm = normalize_for_compare(concat_child)
+        parent_norm = normalize_for_compare(parent_text)
+        if not child_norm or not parent_norm:
+            continue
+
+        ratio = len(parent_norm) / max(len(child_norm), 1)
+        if ratio < 0.70:
+            continue
+
+        sim = 1.0 if child_norm == parent_norm else similarity(concat_child, parent_text)
+        if child_norm != parent_norm and sim < 0.95:
+            continue
+
+        method = "exact" if child_norm == parent_norm else "similarity_ge_0.95"
+        group_info = {
+            "parent_side": parent_side,
+            "parent_clause_id": parent_id,
+            "parent_clause_no": getattr(parent_clause, "clause_no", None),
+            "parent_page": getattr(parent_clause, "page_start", None),
+            "child_side": child_side,
+            "child_pair_ids": [p.pair_id for p in covered_pairs],
+            "child_clause_ids": [getattr(p, child_attr, None) for p in covered_pairs],
+            "child_clause_nos": [
+                getattr(child_map.get(getattr(p, child_attr, None) or ""), "clause_no", None)
+                for p in covered_pairs
+            ],
+            "context_pair_ids": [p.pair_id for p in context_pairs],
+            "context_clause_ids": [getattr(p, child_attr, None) for p in context_pairs],
+            "context_clause_nos": [
+                getattr(child_map.get(getattr(p, child_attr, None) or ""), "clause_no", None)
+                for p in context_pairs
+            ],
+            "concat_child_length": len(child_norm),
+            "parent_length": len(parent_norm),
+            "length_ratio": round(ratio, 4),
+            "similarity": round(sim, 4),
+            "method": method,
+        }
+        for pair in covered_pairs:
+            result[pair.pair_id] = group_info
+
+    return result
+
+
+def _covered_parent_alignment_context_pairs(pairs, parent_clause, child_map, child_attr: str) -> list:
+    context_pairs = []
+    for pair in pairs:
+        child_clause = child_map.get(getattr(pair, child_attr, None) or "")
+        if not child_clause:
+            continue
+        if _is_structure_title_clause(child_clause):
+            continue
+        if pair.match_type == "covered_by_parent" or _child_text_present_in_parent_text(child_clause, parent_clause):
+            context_pairs.append(pair)
+    return sorted(
+        context_pairs,
+        key=lambda p: (
+            getattr(child_map.get(getattr(p, child_attr, None) or ""), "page_start", 0),
+            getattr(child_map.get(getattr(p, child_attr, None) or ""), "clause_id", ""),
+            p.pair_id,
+        )
+    )
+
+
+def _is_structure_title_clause(clause) -> bool:
+    if not clause:
+        return False
+    no = (getattr(clause, "clause_no", None) or "").strip()
+    text = (getattr(clause, "text", "") or "").strip()
+    normalized = "".join(text.split())
+    if re.fullmatch(r"第[一二三四五六七八九十百]+部分", no):
+        return True
+    if len(normalized) <= 40 and re.match(r"^第[一二三四五六七八九十百]+部分", normalized):
+        return True
+    return False
+
+
+def _child_text_present_in_parent_text(child_clause, parent_clause) -> bool:
+    if not child_clause or not parent_clause:
+        return False
+    child_text = _strip_leading_clause_no(getattr(child_clause, "text", "") or "")
+    parent_text = getattr(parent_clause, "text", "") or ""
+    if len(child_text.strip()) < 12:
+        return False
+
+    from pmod.utils.text_utils import normalize_for_compare, similarity
+
+    child_norm = normalize_for_compare(child_text)
+    parent_norm = normalize_for_compare(parent_text)
+    if not child_norm or not parent_norm:
+        return False
+    if child_norm in parent_norm:
+        return True
+    probe = child_norm[:max(24, min(len(child_norm), 100))]
+    if len(probe) >= 24 and probe in parent_norm:
+        return True
+    return len(child_norm) >= 60 and similarity(child_norm[:240], parent_norm[:600]) >= 0.88
 
 
 def _postprocess_suppression(candidate: DiffCandidate, parent_cover_groups: dict[str, dict]) -> dict | None:

@@ -418,6 +418,141 @@ class RefactorSmokeTest(unittest.TestCase):
         self.assertEqual(record.suppressed_by, "parent_group_covered")
         self.assertEqual(record.details["parent_clause_id"], right_parent.clause_id)
 
+    def _covered_parent_case(self, *, parent_text: str | None = None):
+        child_1 = self._clause("left_cp_44", "left", "44.合同生效与终止", clause_no="44")
+        child_2 = self._clause("left_cp_44_1", "left", "44.1 双方在协议书中约定合同生效方式。", clause_no="44.1")
+        child_3 = self._clause("left_cp_44_3", "left", "44.3 合同终止后双方遵循诚实信用原则。", clause_no="44.3")
+        parent = self._clause(
+            "right_cp_44",
+            "right",
+            parent_text or (
+                "44.合同生效与终止\n"
+                "44.1 双方在协议书中约定合同生效方式。\n"
+                "44.3 合同终止后双方遵循诚实信用原则。"
+            ),
+            clause_no="44",
+        )
+        pairs = [
+            MatchedPair("pair_cp_1", child_1.clause_id, parent.clause_id, "covered_by_parent", 0.92, 0.85, True),
+            MatchedPair("pair_cp_2", child_2.clause_id, parent.clause_id, "covered_by_parent", 0.91, 0.85, True),
+            MatchedPair("pair_cp_3", child_3.clause_id, parent.clause_id, "covered_by_parent", 0.91, 0.85, True),
+        ]
+        llms = [
+            LLMJudgeResult(p.pair_id, True, "已被父条款覆盖，需复核", "low", "父条款覆盖", diff_confidence=0.85)
+            for p in pairs
+        ]
+        left_map = {c.clause_id: c for c in (child_1, child_2, child_3)}
+        right_map = {parent.clause_id: parent}
+        return pairs, left_map, right_map, llms
+
+    def test_covered_parent_aligned_group_is_suppressed_with_audit(self):
+        pairs, left_map, right_map, llms = self._covered_parent_case()
+
+        results, suppressed = merge_results(
+            pairs,
+            left_map,
+            right_map,
+            llms,
+            ext_thr=0.75,
+            match_thr=0.75,
+            diff_thr=0.70,
+            include_suppressed=True,
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(suppressed), 3)
+        self.assertEqual({s.suppressed_by for s in suppressed}, {"covered_parent_text_aligned"})
+        self.assertEqual(suppressed[0].details["group"]["method"], "exact")
+
+    def test_covered_parent_aligned_group_respects_key_field_conflict(self):
+        pairs, left_map, right_map, llms = self._covered_parent_case()
+
+        results, suppressed = merge_results(
+            pairs,
+            left_map,
+            right_map,
+            llms,
+            ext_thr=0.75,
+            match_thr=0.75,
+            diff_thr=0.70,
+            evidence_map={
+                pairs[1].pair_id: [
+                    {"field": "amount", "left_value": "100", "right_value": "200"}
+                ]
+            },
+            include_suppressed=True,
+        )
+
+        self.assertEqual(suppressed, [])
+        self.assertEqual(len(results), 3)
+        self.assertTrue(any(r.result_layer == "confirmed_diff" for r in results))
+
+    def test_covered_parent_aligned_group_respects_length_ratio(self):
+        long_child_text = "44.合同生效与终止 " + ("左侧较长文本" * 80)
+        child_1 = self._clause("left_long_1", "left", long_child_text, clause_no="44")
+        child_2 = self._clause("left_long_2", "left", "44.1 " + ("继续较长文本" * 60), clause_no="44.1")
+        child_3 = self._clause("left_long_3", "left", "44.3 " + ("更多较长文本" * 60), clause_no="44.3")
+        parent = self._clause("right_short_parent", "right", "44.合同生效与终止 " + ("短文本" * 80), clause_no="44")
+        pairs = [
+            MatchedPair("pair_len_1", child_1.clause_id, parent.clause_id, "covered_by_parent", 0.90, 0.85, True),
+            MatchedPair("pair_len_2", child_2.clause_id, parent.clause_id, "covered_by_parent", 0.90, 0.85, True),
+            MatchedPair("pair_len_3", child_3.clause_id, parent.clause_id, "covered_by_parent", 0.90, 0.85, True),
+        ]
+        llms = [
+            LLMJudgeResult(p.pair_id, True, "已被父条款覆盖，需复核", "low", "父条款覆盖", diff_confidence=0.85)
+            for p in pairs
+        ]
+
+        results, suppressed = merge_results(
+            pairs,
+            {c.clause_id: c for c in (child_1, child_2, child_3)},
+            {parent.clause_id: parent},
+            llms,
+            ext_thr=0.75,
+            match_thr=0.75,
+            diff_thr=0.70,
+            include_suppressed=True,
+        )
+
+        self.assertEqual(suppressed, [])
+        self.assertEqual(len(results), 3)
+
+    def test_covered_parent_single_pair_is_not_suppressed_by_group_rule(self):
+        pairs, left_map, right_map, llms = self._covered_parent_case()
+
+        results, suppressed = merge_results(
+            pairs[:1],
+            {pairs[0].left_clause_id: left_map[pairs[0].left_clause_id]},
+            right_map,
+            llms[:1],
+            ext_thr=0.75,
+            match_thr=0.75,
+            diff_thr=0.70,
+            include_suppressed=True,
+        )
+
+        self.assertEqual(suppressed, [])
+        self.assertEqual(len(results), 1)
+
+    def test_covered_parent_group_requires_high_similarity(self):
+        pairs, left_map, right_map, llms = self._covered_parent_case(
+            parent_text="44.完全不同的合同条款内容，讲述付款、税率、工期和验收，与左侧文本主题不一致。"
+        )
+
+        results, suppressed = merge_results(
+            pairs,
+            left_map,
+            right_map,
+            llms,
+            ext_thr=0.75,
+            match_thr=0.75,
+            diff_thr=0.70,
+            include_suppressed=True,
+        )
+
+        self.assertEqual(suppressed, [])
+        self.assertEqual(len(results), 3)
+
     def test_evidence_subset_detector_is_side_agnostic_and_ignores_large_attachment_party_gap(self):
         left = self._clause("left_001", "left", "支付比例为97%、3%")
         right = self._clause("right_scl_001", "right", "支付比例为97%、3%、0.1%")
