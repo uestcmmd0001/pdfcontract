@@ -1,0 +1,34 @@
+[
+  {
+    "clause_id": "right_001",
+    "source_file": "right",
+    "clause_no": "1",
+    "title": "正常条款",
+    "text": "1 正常条款内容。",
+    "source_blocks": ["right_text_p001_b001"],
+    "page_start": 1,
+    "page_end": 1,
+    "bbox_list": [],
+    "anchor_type": "strong",
+    "confidence": 0.95,
+    "parent_no": null,
+    "clause_path": ["1"],
+    "block_role": "body_clause"
+  },
+  {
+    "clause_id": "right_p5_failed",
+    "source_file": "right",
+    "clause_no": null,
+    "title": null,
+    "text": "[OCR失败: 附件页模糊]",
+    "source_blocks": ["right_ocr_p005_failed"],
+    "page_start": 5,
+    "page_end": 5,
+    "bbox_list": [],
+    "anchor_type": null,
+    "confidence": 0.1,
+    "parent_no": null,
+    "clause_path": [],
+    "block_role": "unknown"
+  }
+]

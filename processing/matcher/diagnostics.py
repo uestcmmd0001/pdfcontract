@@ -16,6 +16,21 @@ _LOW_CONFIDENCE_THRESHOLD = 0.75
 _MAX_LOW_CONF_EXAMPLES = 20
 _MAX_EXTRA_MISSING_EXAMPLES = 30
 _TEXT_PREVIEW_LEN = 120
+_KNOWN_STATS_KEYS = {
+    "__context_stats__",
+    "__merge_stats__",
+    "__weak_local_stats__",
+    "__appendix_local_stats__",
+    "__covered_by_parent_stats__",
+    "__local_same_no_stats__",
+    "__contained_by_matched_stats__",
+    "__child_parent_cover_stats__",
+    "__structure_title_stats__",
+    "__mirror_repair_stats__",
+    "__duplicate_unmatched_stats__",
+    "__matched_duplicate_stats__",
+    "__attachment_issue_stats__",
+}
 
 
 def _suspected_reason(pair: MatchedPair, lc: Optional[ClauseBlock], rc: Optional[ClauseBlock]) -> str:
@@ -177,26 +192,13 @@ def save_match_diagnostics(
     """生成并保存 match_diagnostics.json，返回文件路径。"""
     diag = build_match_diagnostics(pairs, left_map, right_map)
 
-    # 分离上下文诊断、父子归并诊断和重复候选解析
-    ctx_stats = {}
-    merge_stats = {}
-    covered_stats = {}
-    mirror_stats = {}
-    appendix_local_stats = {}
-    real_resolution = []
-    for item in (resolution_examples or []):
-        if "__context_stats__" in item:
-            ctx_stats = item["__context_stats__"]
-        elif "__merge_stats__" in item:
-            merge_stats = item["__merge_stats__"]
-        elif "__appendix_local_stats__" in item:
-            appendix_local_stats = item["__appendix_local_stats__"]
-        elif "__covered_by_parent_stats__" in item:
-            covered_stats = item["__covered_by_parent_stats__"]
-        elif "__mirror_repair_stats__" in item:
-            mirror_stats = item["__mirror_repair_stats__"]
-        else:
-            real_resolution.append(item)
+    # 分离上下文诊断、各轮修复统计和重复候选解析。
+    stats_bucket, real_resolution = _split_stats_and_resolution_examples(resolution_examples or [])
+    ctx_stats = stats_bucket.get("__context_stats__", {})
+    merge_stats = stats_bucket.get("__merge_stats__", {})
+    appendix_local_stats = stats_bucket.get("__appendix_local_stats__", {})
+    covered_stats = stats_bucket.get("__covered_by_parent_stats__", {})
+    mirror_stats = stats_bucket.get("__mirror_repair_stats__", {})
 
     diag["duplicate_clause_resolution_examples"] = real_resolution
 
@@ -282,3 +284,17 @@ def save_match_diagnostics(
     logger.info(f"match_diagnostics.json 已保存: {out_path}")
 
     return out_path
+
+
+def _split_stats_and_resolution_examples(items: list[dict]) -> tuple[dict, list[dict]]:
+    """Separate legacy stats entries from real duplicate-resolution examples."""
+    stats_bucket = {}
+    real_resolution = []
+    for item in items:
+        if len(item) == 1:
+            key = next(iter(item))
+            if key in _KNOWN_STATS_KEYS:
+                stats_bucket[key] = item[key]
+                continue
+        real_resolution.append(item)
+    return stats_bucket, real_resolution

@@ -1,0 +1,18 @@
+[
+  {
+    "clause_id": "right_001",
+    "source_file": "right",
+    "clause_no": "5",
+    "title": "工程款支付",
+    "text": "5.1 发包人应在每月5日前向承包人支付当月进度款，进度款金额按",
+    "source_blocks": ["right_ocr_p008_001"],
+    "page_start": 8,
+    "page_end": 8,
+    "bbox_list": [],
+    "anchor_type": "strong",
+    "confidence": 0.6,
+    "parent_no": null,
+    "clause_path": ["5"],
+    "block_role": "body_clause"
+  }
+]

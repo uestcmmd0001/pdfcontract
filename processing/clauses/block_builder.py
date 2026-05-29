@@ -6,7 +6,7 @@ import logging
 from typing import Optional
 
 from pmod.models.schemas import ClauseBlock, DocumentBlock
-from pmod.processing.anchor_detector import detect_anchor_type
+from pmod.processing.clauses.anchor_detector import detect_anchor_type
 from pmod.utils.text_utils import (
     detect_clause_no,
     infer_parent_no,

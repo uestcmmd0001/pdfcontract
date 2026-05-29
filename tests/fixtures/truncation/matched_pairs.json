@@ -1,0 +1,13 @@
+[
+  {
+    "pair_id": "pair_001",
+    "left_clause_id": "left_001",
+    "right_clause_id": "right_001",
+    "match_type": "clause_no",
+    "match_score": 0.9,
+    "match_confidence": 0.9,
+    "need_human_review": false,
+    "left_extra_clause_ids": null,
+    "right_extra_clause_ids": null
+  }
+]

@@ -12,7 +12,7 @@ from PIL import Image
 
 from pmod.llm.qwen_client import QwenClient, extract_json_from_text
 from pmod.models.schemas import ClauseBlock, MatchedPair
-from pmod.processing.truncation_detector import TruncationFlag
+from pmod.processing.repairs.truncation_detector import TruncationFlag
 from pmod.utils.cache import FileCache
 from pmod.utils.text_utils import normalize_for_compare, similarity
 

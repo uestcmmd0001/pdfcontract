@@ -1,0 +1,18 @@
+[
+  {
+    "clause_id": "left_001",
+    "source_file": "left",
+    "clause_no": "5",
+    "title": "工程款支付",
+    "text": "5.1 发包人应在每月5日前向承包人支付当月进度款，进度款金额按照经确认的工程量和合同约定单价计算。承包人应提交完整的付款申请、工程量确认单、发票及相关证明材料。发包人在收到资料后七日内完成审核并支付，逾期支付的应承担相应违约责任。",
+    "source_blocks": ["left_text_p008_b001", "left_text_p009_b001"],
+    "page_start": 8,
+    "page_end": 9,
+    "bbox_list": [],
+    "anchor_type": "strong",
+    "confidence": 0.95,
+    "parent_no": null,
+    "clause_path": ["5"],
+    "block_role": "body_clause"
+  }
+]

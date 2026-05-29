@@ -1,0 +1,34 @@
+[
+  {
+    "clause_id": "right_001",
+    "source_file": "right",
+    "clause_no": "34.1",
+    "title": "争议解决",
+    "text": "34.1 双方因履行本合同发生争议的，应首先通过协商解决；协商不成的，任一方可向工程所在地人民法院提起诉讼。",
+    "source_blocks": ["right_text_p021_b001"],
+    "page_start": 21,
+    "page_end": 21,
+    "bbox_list": [],
+    "anchor_type": "strong",
+    "confidence": 0.95,
+    "parent_no": "34",
+    "clause_path": ["第三部分", "34", "34.1"],
+    "block_role": "body_clause"
+  },
+  {
+    "clause_id": "right_002",
+    "source_file": "right",
+    "clause_no": "35",
+    "title": "适用法律",
+    "text": "35 本合同适用中华人民共和国法律。",
+    "source_blocks": ["right_text_p022_b001"],
+    "page_start": 22,
+    "page_end": 22,
+    "bbox_list": [],
+    "anchor_type": "strong",
+    "confidence": 0.95,
+    "parent_no": null,
+    "clause_path": ["第三部分", "35"],
+    "block_role": "body_clause"
+  }
+]

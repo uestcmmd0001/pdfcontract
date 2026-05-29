@@ -101,7 +101,7 @@ def _judge_pair(
     if pair.match_type == "missing_in_right":
         presence_repair = (orphan_presence_repairs or {}).get(pair.pair_id)
         if presence_repair:
-            from pmod.processing.orphan_presence_repairer import (
+            from pmod.processing.repairs.orphan_presence_repairer import (
                 repair_is_present_and_consistent,
                 repair_issue_summary,
                 repair_status,
@@ -142,7 +142,7 @@ def _judge_pair(
     if pair.match_type == "extra_in_right":
         presence_repair = (orphan_presence_repairs or {}).get(pair.pair_id)
         if presence_repair:
-            from pmod.processing.orphan_presence_repairer import (
+            from pmod.processing.repairs.orphan_presence_repairer import (
                 repair_is_present_and_consistent,
                 repair_issue_summary,
                 repair_status,
@@ -262,7 +262,7 @@ def _judge_pair(
 
     repair_result = (truncation_repairs or {}).get(pair.pair_id)
     if repair_result:
-        from pmod.processing.truncation_repairer import (
+        from pmod.processing.repairs.truncation_repairer import (
             repair_is_consistent,
             repair_status,
         )

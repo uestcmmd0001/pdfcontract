@@ -31,6 +31,7 @@ from pmod.llm.prompts import (
     OCR_USER_PROMPT_TEMPLATE,
 )
 from pmod.models.schemas import ClauseBlock, DocumentBlock
+from pmod.processing.clauses.parse_issue_markers import format_ocr_failure_text
 from pmod.utils.cache import FileCache
 from pmod.utils.text_utils import (
     detect_clause_no, is_noise_line,
@@ -347,7 +348,7 @@ def _fallback_blocks_to_clauses(
 ) -> list[ClauseBlock]:
     """普通 OCR blocks -> ClauseBlock（复用 block_builder 逻辑）。"""
     from pmod.models.schemas import DocumentBlock
-    from pmod.processing.block_builder import build_clause_blocks
+    from pmod.processing.clauses.block_builder import build_clause_blocks
 
     blocks: list[DocumentBlock] = []
     block_idx = 0
@@ -372,11 +373,12 @@ def _fallback_blocks_to_clauses(
 
     if not blocks:
         block_id = f"{source_file}_ocr_p{page_no:03d}_failed"
+        failure_text = format_ocr_failure_text(result.get("error") or "")
         blocks.append(DocumentBlock(
             block_id=block_id, source_file=source_file, source_type="pdf_ocr",
             page=page_no, type="paragraph",
-            text=f"[OCR失败: {result.get('error', '空结果')}]",
-            raw_text=f"[OCR失败: {result.get('error', '空结果')}]",
+            text=failure_text,
+            raw_text=failure_text,
             bbox=None, bbox_source="estimated",
             confidence=_FAILED_CONFIDENCE, text_quality="ocr_failed",
         ))

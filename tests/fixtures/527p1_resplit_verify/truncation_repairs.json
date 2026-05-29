@@ -1,0 +1,705 @@
+{
+  "pair_022": {
+    "pair_id": "pair_022",
+    "side": "right",
+    "relation": "prefix",
+    "status": "clear_absence",
+    "original_text": "十、合同份数\n本合同一式3份，均具有同等法律效力，发包人执2份，承包人执1份。",
+    "repaired_text": "十、合同份数\n本合同一式__3__份，均具有同等法律效力，发包人执__2__份，承包人执__1__份。",
+    "confidence": 1.0,
+    "pages": [
+      3,
+      4
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_022_right_prefix_p003.png",
+    "reason": "该条款文字在当前页完整可见，无任何被裁切、遮挡或续文迹象，条款已结束。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"十\",\n  \"text\": \"十、合同份数\\n本合同一式__3__份，均具有同等法律效力，发包人执__2__份，承包人执__1__份。\",\n  \"confidence\": 1.0,\n  \"reason\": \"该条款文字在当前页完整可见，无任何被裁切、遮挡或续文迹象，条款已结束。\"\n}",
+    "vlm_text": "十、合同份数\n本合同一式__3__份，均具有同等法律效力，发包人执__2__份，承包人执__1__份。",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_062": {
+    "pair_id": "pair_062",
+    "side": "right",
+    "relation": "prefix",
+    "status": "continued_text_found",
+    "original_text": "4.2 装修改造类项目，由发包人向承包人提供图纸的期限：开工日期前7天，发包人向承包人提供图纸的数量：3套。承包人需要增加图纸套数的，发包人应代为复制，复制费用由承包人承担。发包人对",
+    "repaired_text": "4.2 装修改造类项目，由发包人向承包人提供图纸的期限：开工日期前 7 天，发包人向承包人提供图纸的数量：3 套。承包人需要增加图纸套数的，发包人应代为复制，复制费用由承包人承担。发包人对",
+    "confidence": 0.95,
+    "pages": [
+      6,
+      7
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_062_right_prefix_p006.png",
+    "reason": "图片中可见条款4.2的完整起始段落，文字清晰无遮挡，未在当前页底部被截断，后续内容在下一页可见，符合'continued_text_found'条件。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"4.2\",\n  \"text\": \"4.2 装修改造类项目，由发包人向承包人提供图纸的期限：开工日期前 7 天，发包人向承包人提供图纸的数量：3 套。承包人需要增加图纸套数的，发包人应代为复制，复制费用由承包人承担。发包人对\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中可见条款4.2的完整起始段落，文字清晰无遮挡，未在当前页底部被截断，后续内容在下一页可见，符合'continued_text_found'条件。\"\n}",
+    "vlm_text": "4.2 装修改造类项目，由发包人向承包人提供图纸的期限：开工日期前 7 天，发包人向承包人提供图纸的数量：3 套。承包人需要增加图纸套数的，发包人应代为复制，复制费用由承包人承担。发包人对",
+    "consistency": "repaired_text_contained_in_long",
+    "consistent_with_long_text": true
+  },
+  "pair_108": {
+    "pair_id": "pair_108",
+    "side": "right",
+    "relation": "prefix",
+    "status": "continued_text_found",
+    "original_text": "（12）手续办理工作：承包人负责办理进入当地施工手续，办理消防、安全、质检手续并承担各项费用，发包人协助。办理承包人自身因承建本项目所需的证件、批件，包含但不限于配套工程报批报建、验收等手续，相关费用由承包人投标过程中充分考虑，不另行增加；承包人不得以发包人未取得建设工程各项手续及相关资料为由，向发包人主张停止施工、解除合同或其他违约责任；且承包人应无条件配合发包人各项手续的办理并",
+    "repaired_text": "（12）手续办理工作：承包人负责办理进入当地施工手续，办理消防、安全、质检手续并承担各项费用，发包人协助。办理承包人自身因承建本项目所需的证件、批件，包含但不限于配套工程报批报建、验收等手续，相关费用由承包人投标过程中充分考虑，不另行增加；承包人不得以发包人未取得建设工程各项手续及相关资料为由，向发包人主张停止施工、解除合同或其他违约责任；且承包人应无条件配合发包人各项手续的办理并承担相应的费用；",
+    "confidence": 0.95,
+    "pages": [
+      9,
+      10
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_108_right_prefix_p009.png",
+    "reason": "图片中可见条款（12）从‘手续办理工作：’开始，至‘并承担相应的费用；’结束，中间无遮挡或缺失，文字完整连续，可确认为该条款的完整可见部分。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"（12）\",\n  \"text\": \"（12）手续办理工作：承包人负责办理进入当地施工手续，办理消防、安全、质检手续并承担各项费用，发包人协助。办理承包人自身因承建本项目所需的证件、批件，包含但不限于配套工程报批报建、验收等手续，相关费用由承包人投标过程中充分考虑，不另行增加；承包人不得以发包人未取得建设工程各项手续及相关资料为由，向发包人主张停止施工、解除合同或其他违约责任；且承包人应无条件配合发包人各项手续的办理并承担相应的费用；\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中可见条款（12）从‘手续办理工作：’开始，至‘并承担相应的费用；’结束，中间无遮挡或缺失，文字完整连续，可确认为该条款的完整可见部分。\"\n}",
+    "vlm_text": "（12）手续办理工作：承包人负责办理进入当地施工手续，办理消防、安全、质检手续并承担各项费用，发包人协助。办理承包人自身因承建本项目所需的证件、批件，包含但不限于配套工程报批报建、验收等手续，相关费用由承包人投标过程中充分考虑，不另行增加；承包人不得以发包人未取得建设工程各项手续及相关资料为由，向发包人主张停止施工、解除合同或其他违约责任；且承包人应无条件配合发包人各项手续的办理并承担相应的费用；",
+    "consistency": "repaired_text_contained_in_long",
+    "consistent_with_long_text": true
+  },
+  "pair_128": {
+    "pair_id": "pair_128",
+    "side": "right",
+    "relation": "prefix",
+    "status": "continued_text_found",
+    "original_text": "10.1 承包人将施工组织设计和工程进度计划提交总监理工程师和发包人项目代表，发包人项目代表按专用条款约定的时间予以确认或提出修改意见。提供施工组织设计（施工方案）和进度计划的时间：合同",
+    "repaired_text": "10.1 承包人将施工组织设计和工程进度计划提交总监理工程师和发包人项目代表，发包人项目代表按专用条款约定的时间予以确认或提出修改意见。提供施工组织设计（施工方案）和进度计划的时间：合同签订后7天。",
+    "confidence": 0.95,
+    "pages": [
+      11,
+      12
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_128_right_prefix_p011.png",
+    "reason": "图片中可见‘签订后7天。’紧接在10.1条款末尾‘合同’之后，是该条款未完结的可见续文，符合系统标记的短侧位置关系。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"10.1\",\n  \"text\": \"签订后7天。\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中可见‘签订后7天。’紧接在10.1条款末尾‘合同’之后，是该条款未完结的可见续文，符合系统标记的短侧位置关系。\"\n}",
+    "vlm_text": "签订后7天。",
+    "consistency": "repaired_text_high_similarity",
+    "consistent_with_long_text": true
+  },
+  "pair_180": {
+    "pair_id": "pair_180",
+    "side": "right",
+    "relation": "prefix",
+    "status": "continued_text_found",
+    "original_text": "20.1 承包人应遵守工程建设安全生产有关管理规定，严格按安全标准组织施工，并随时接受行业安全检查人员依法实施的监督检查，采取必要的安全防护措施，消除事故隐患。由于承包人安全措施不力造",
+    "repaired_text": "20.1 承包人应遵守工程建设安全生产有关管理规定，严格按安全标准组织施工，并随时接受行业安全检查人员依法实施的监督检查，采取必要的安全防护措施，消除事故隐患。由于承包人安全措施不力造成事故的责任和因此发生的费用，由承包人承担。",
+    "confidence": 0.95,
+    "pages": [
+      14,
+      15
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_180_right_prefix_p014.png",
+    "reason": "图片当前页底部可见20.1条款的末尾部分“由于承包人安全措施不力造”，紧接着下一页页首可见该条款的续文“成事故的责任和因此发生的费用，由承包人承担。”，文字连贯，可确认为同一条款的延续。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"20.1\",\n  \"text\": \"成事故的责任和因此发生的费用，由承包人承担。\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片当前页底部可见20.1条款的末尾部分“由于承包人安全措施不力造”，紧接着下一页页首可见该条款的续文“成事故的责任和因此发生的费用，由承包人承担。”，文字连贯，可确认为同一条款的延续。\"\n}",
+    "vlm_text": "成事故的责任和因此发生的费用，由承包人承担。",
+    "consistency": "repaired_text_contained_in_long",
+    "consistent_with_long_text": true
+  },
+  "pair_181": {
+    "pair_id": "pair_181",
+    "side": "left",
+    "relation": "prefix",
+    "status": "clear_absence",
+    "original_text": "20.2 承包人应对其在施工场地的工作人员进行安全教育,并对他们的安全负责.发包人不得要求承包\n人违反安全管理的规定进行施工.因承包人原因导致的安全事故,由承包人承担相应责任及发生的费用.",
+    "repaired_text": "20.2 承包人应对其在施工场地的工作人员进行安全教育，并对他们的安全负责。发包人不得要求承包人违反安全管理的规定进行施工。因承包人原因导致的安全事故，由承包人承担相应责任及发生的费用。",
+    "confidence": 1.0,
+    "pages": [
+      14,
+      15
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_181_left_prefix_p014.png",
+    "reason": "图片中20.2条款文字完整，句末为句号，无后续文字或换行续文，下一行即为20.3条款开头，表明20.2条款已结束。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"20.2\",\n  \"text\": \"20.2 承包人应对其在施工场地的工作人员进行安全教育，并对他们的安全负责。发包人不得要求承包人违反安全管理的规定进行施工。因承包人原因导致的安全事故，由承包人承担相应责任及发生的费用。\",\n  \"confidence\": 1.0,\n  \"reason\": \"图片中20.2条款文字完整，句末为句号，无后续文字或换行续文，下一行即为20.3条款开头，表明20.2条款已结束。\"\n}",
+    "vlm_text": "20.2 承包人应对其在施工场地的工作人员进行安全教育，并对他们的安全负责。发包人不得要求承包人违反安全管理的规定进行施工。因承包人原因导致的安全事故，由承包人承担相应责任及发生的费用。",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_182": {
+    "pair_id": "pair_182",
+    "side": "left",
+    "relation": "middle",
+    "status": "clear_absence",
+    "original_text": "20.3 项目安全生产的达标目标及相应事项的约定:承包人必须按国家现行建筑施工安全规范施工,\n服从发包人及监理人管理.承包人应在施工组织设计中针对工程特点,提出安全文明施工措施,保证安全\n施工,因施工造成的各类安全事故的全部责任和费用由承包人承担.承包人进场7 天内,做好临边防护,\n满足扬尘治理等相关要求.",
+    "repaired_text": "",
+    "confidence": 1.0,
+    "pages": [
+      15,
+      16
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_182_left_middle_p015.png",
+    "reason": "当前页底部至下一页页首之间无可见的20.3条款续文，该条款内容已在当前页完整呈现，后续为20.4条款开头。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"20.3\",\n  \"text\": \"\",\n  \"confidence\": 1.0,\n  \"reason\": \"当前页底部至下一页页首之间无可见的20.3条款续文，该条款内容已在当前页完整呈现，后续为20.4条款开头。\"\n}",
+    "vlm_text": "",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_183": {
+    "pair_id": "pair_183",
+    "side": "left",
+    "relation": "middle",
+    "status": "clear_absence",
+    "original_text": "(1)严格遵守国家有关安全生产的法律法规,认真执行工程承包合同中及发包人管理制度文件的有\n关安全要求;",
+    "repaired_text": "(1)严格遵守国家有关安全生产的法律法规,认真执行工程承包合同中及发包人管理制度文件的有关安全要求;",
+    "confidence": 1.0,
+    "pages": [
+      15,
+      16
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_183_left_middle_p015.png",
+    "reason": "该条款文字在图片中完整可见，无后续续文或被遮挡部分，已明确结束。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"(1)\",\n  \"text\": \"(1)严格遵守国家有关安全生产的法律法规,认真执行工程承包合同中及发包人管理制度文件的有关安全要求;\",\n  \"confidence\": 1.0,\n  \"reason\": \"该条款文字在图片中完整可见，无后续续文或被遮挡部分，已明确结束。\"\n}",
+    "vlm_text": "(1)严格遵守国家有关安全生产的法律法规,认真执行工程承包合同中及发包人管理制度文件的有关安全要求;",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_184": {
+    "pair_id": "pair_184",
+    "side": "left",
+    "relation": "middle",
+    "status": "clear_absence",
+    "original_text": "(2)坚持“安全第一、预防为主”的方针和“管生产必须管安全”的原则,加强安全生产宣传教育,\n增强全员安全生产意识,建立健全各项安全生产的管理机构和安全生产管理制度,配备专职安全检查人员,\n有组织有领导地开展安全生产活动.各级工程技术人员、生产管理人员和具体操作人员,必须熟悉和遵守\n本条款的各项规定,做到生产与安全工作同时计划、布置、检查、总结和评比.按月对安全生产工作进行\n计划、布置、检查、总结和评比;",
+    "repaired_text": "",
+    "confidence": 1.0,
+    "pages": [
+      15,
+      16
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_184_left_middle_p015.png",
+    "reason": "图片中条款(2)的正文在当前页内已完整显示，其后紧接条款(3)，无任何被裁切或延续至下一页的可见文字。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"(2)\",\n  \"text\": \"\",\n  \"confidence\": 1.0,\n  \"reason\": \"图片中条款(2)的正文在当前页内已完整显示，其后紧接条款(3)，无任何被裁切或延续至下一页的可见文字。\"\n}",
+    "vlm_text": "",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_185": {
+    "pair_id": "pair_185",
+    "side": "left",
+    "relation": "middle",
+    "status": "clear_absence",
+    "original_text": "(3)建立健全安全生产责任制.项目经理亲自担任安全生产管理组长,从项目经理到生产工人(包\n括临时雇请的民工)的安全生产管理系统必须做到纵向到底,一环不漏;各职能部门、人员的安全生产责\n任制,做到横向到边,人人有责.项目经理是安全生产的第一责任人.现场设置的安全机构,配备安全员,\n专职负责所有员工的安全和治安保卫工作及预防事故的发生.安全机构人员,有权按有关规定发布指令,\n关键时有一票否决权,并采取保护措施防止事故发生.承包人应制定切实有效的规章制度,对安全生产进\n行有效管理,切实做到“安全才能生产,生产必须安全”,严禁发生重大安全生产事故;",
+    "repaired_text": "",
+    "confidence": 1.0,
+    "pages": [
+      15,
+      16
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_185_left_middle_p015.png",
+    "reason": "图片中条款(3)的正文在当前页内已完整显示，其后紧接条款(4)，无任何被截断或延续至下一页的可见文字。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"(3)\",\n  \"text\": \"\",\n  \"confidence\": 1.0,\n  \"reason\": \"图片中条款(3)的正文在当前页内已完整显示，其后紧接条款(4)，无任何被截断或延续至下一页的可见文字。\"\n}",
+    "vlm_text": "",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_186": {
+    "pair_id": "pair_186",
+    "side": "left",
+    "relation": "middle",
+    "status": "clear_absence",
+    "original_text": "(4)承包人在任何时候都应该采取各种合理的预防措施,防止其员工发生任何违法、违禁、暴力或\n妨碍治安的行为;",
+    "repaired_text": "(4)承包人在任何时候都应该采取各种合理的预防措施,防止其员工发生任何违法、违禁、暴力或妨碍治安的行为;",
+    "confidence": 1.0,
+    "pages": [
+      15,
+      16
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_186_left_middle_p015.png",
+    "reason": "图片中该条款文字完整，句末有分号，且下一行已开始新条款(5)，无续文或被遮挡情况。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"(4)\",\n  \"text\": \"(4)承包人在任何时候都应该采取各种合理的预防措施,防止其员工发生任何违法、违禁、暴力或妨碍治安的行为;\",\n  \"confidence\": 1.0,\n  \"reason\": \"图片中该条款文字完整，句末有分号，且下一行已开始新条款(5)，无续文或被遮挡情况。\"\n}",
+    "vlm_text": "(4)承包人在任何时候都应该采取各种合理的预防措施,防止其员工发生任何违法、违禁、暴力或妨碍治安的行为;",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_187": {
+    "pair_id": "pair_187",
+    "side": "left",
+    "relation": "middle",
+    "status": "clear_absence",
+    "original_text": "(5)承包人安全管理人员必须持证上岗,参加施工的人员必须接受安全技术教育,熟知和遵守本工\n种的各项安全技术操作规程,定期进行安全技术考核,合格者方准上岗操作.对于从事电气、起重、建筑\n登高架设作业、焊接等特殊工种的人员,须获得《安全操作合格证》后方准持证上岗.严禁无证上岗现象\n发生,施工现场如出现特种作业无证操作现象时,项目经理必须承担管理责任.",
+    "repaired_text": "",
+    "confidence": 1.0,
+    "pages": [
+      15,
+      16
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_187_left_middle_p015.png",
+    "reason": "图片中条款(5)的正文在当前页内已完整显示，其后紧接条款(6)，无任何被裁切或延续到下一页的迹象。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"(5)\",\n  \"text\": \"\",\n  \"confidence\": 1.0,\n  \"reason\": \"图片中条款(5)的正文在当前页内已完整显示，其后紧接条款(6)，无任何被裁切或延续到下一页的迹象。\"\n}",
+    "vlm_text": "",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_188": {
+    "pair_id": "pair_188",
+    "side": "left",
+    "relation": "middle",
+    "status": "clear_absence",
+    "original_text": "(6)对于易燃易爆的材料除应专门妥善保管之外,还应配备有足够的消防设施,所有施工人员都应\n熟悉消防设备的性能和使用方法;承包人不得将任何种类的爆炸物给予、易货或以其他方式转让给任何其\n他人,或允许、容忍上述同样行为;",
+    "repaired_text": "",
+    "confidence": 1.0,
+    "pages": [
+      15,
+      16
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_188_left_middle_p015.png",
+    "reason": "图片中条款(6)的正文在当前页内已完整显示，末尾为分号，无任何被裁切或延续到下一页的迹象。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"(6)\",\n  \"text\": \"\",\n  \"confidence\": 1.0,\n  \"reason\": \"图片中条款(6)的正文在当前页内已完整显示，末尾为分号，无任何被裁切或延续到下一页的迹象。\"\n}",
+    "vlm_text": "",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_189": {
+    "pair_id": "pair_189",
+    "side": "left",
+    "relation": "middle",
+    "status": "clear_absence",
+    "original_text": "(7)操作人员上岗,必须按规定穿戴防护用品.施工负责人和安全检查员应随时检查劳动防护用品\n的穿戴情况,不按规定穿戴防护用品的人员不得上岗;",
+    "repaired_text": "(7)操作人员上岗,必须按规定穿戴防护用品.施工负责人和安全检查员应随时检查劳动防护用品的穿戴情况,不按规定穿戴防护用品的人员不得上岗;",
+    "confidence": 1.0,
+    "pages": [
+      15,
+      16
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_189_left_middle_p015.png",
+    "reason": "图片中条款(7)的正文已完整显示，句末有分号，且下一行是条款(8)，无任何续文或被遮挡的迹象。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"(7)\",\n  \"text\": \"(7)操作人员上岗,必须按规定穿戴防护用品.施工负责人和安全检查员应随时检查劳动防护用品的穿戴情况,不按规定穿戴防护用品的人员不得上岗;\",\n  \"confidence\": 1.0,\n  \"reason\": \"图片中条款(7)的正文已完整显示，句末有分号，且下一行是条款(8)，无任何续文或被遮挡的迹象。\"\n}",
+    "vlm_text": "(7)操作人员上岗,必须按规定穿戴防护用品.施工负责人和安全检查员应随时检查劳动防护用品的穿戴情况,不按规定穿戴防护用品的人员不得上岗;",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_190": {
+    "pair_id": "pair_190",
+    "side": "left",
+    "relation": "middle",
+    "status": "clear_absence",
+    "original_text": "(8)所有施工机具设备和高空作业的设备均应定期检查,并有安全员的签字记录,保证其经常处于\n完好状态;尤其是高空作业设备(如吊车设备、蜘蛛人等)必须取得当地技术监督部门颁发的使用许可证,\n并且定期或者不定期进行跟踪检验.不合格的机具、设备和劳动保护用品严禁使用;",
+    "repaired_text": "(8)所有施工机具设备和高空作业的设备均应定期检查,并有安全员的签字记录,保证其经常处于完好状态;尤其是高空作业设备(如吊车设备、蜘蛛人等)必须取得当地技术监督部门颁发的使用许可证,并且定期或者不定期进行跟踪检验.不合格的机具、设备和劳动保护用品严禁使用;",
+    "confidence": 1.0,
+    "pages": [
+      15,
+      16
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_190_left_middle_p015.png",
+    "reason": "图片中条款(8)的正文在当前页内已完整显示，无任何被裁切、遮挡或续文迹象，下一行即为条款(9)，表明本条款已结束。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"(8)\",\n  \"text\": \"(8)所有施工机具设备和高空作业的设备均应定期检查,并有安全员的签字记录,保证其经常处于完好状态;尤其是高空作业设备(如吊车设备、蜘蛛人等)必须取得当地技术监督部门颁发的使用许可证,并且定期或者不定期进行跟踪检验.不合格的机具、设备和劳动保护用品严禁使用;\",\n  \"confidence\": 1.0,\n  \"reason\": \"图片中条款(8)的正文在当前页内已完整显示，无任何被裁切、遮挡或续文迹象，下一行即为条款(9)，表明本条款已结束。\"\n}",
+    "vlm_text": "(8)所有施工机具设备和高空作业的设备均应定期检查,并有安全员的签字记录,保证其经常处于完好状态;尤其是高空作业设备(如吊车设备、蜘蛛人等)必须取得当地技术监督部门颁发的使用许可证,并且定期或者不定期进行跟踪检验.不合格的机具、设备和劳动保护用品严禁使用;",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_245": {
+    "pair_id": "pair_245",
+    "side": "right",
+    "relation": "prefix",
+    "status": "continued_text_found",
+    "original_text": "29.3 承包人在施工中提出的合理化建议涉及到对设计图纸或施工组织设计的更改及对材料、设备的",
+    "repaired_text": "29.3 承包人在施工中提出的合理化建议涉及到对设计图纸或施工组织设计的更改及对材料、设备的换用，须经发包人项目代表同意。未经同意擅自更改或换用时，承包人承担由此发生的费用，并赔偿发包人的有关损失，延误的工期不予顺延。",
+    "confidence": 0.95,
+    "pages": [
+      19,
+      20
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_245_right_prefix_p019.png",
+    "reason": "图片中清晰可见条款29.3的完整正文，从“承包人在施工中提出的合理化建议”开始，到“延误的工期不予顺延。”结束，无遮挡或裁切，可完整识别。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"29.3\",\n  \"text\": \"29.3 承包人在施工中提出的合理化建议涉及到对设计图纸或施工组织设计的更改及对材料、设备的换用，须经发包人项目代表同意。未经同意擅自更改或换用时，承包人承担由此发生的费用，并赔偿发包人的有关损失，延误的工期不予顺延。\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中清晰可见条款29.3的完整正文，从“承包人在施工中提出的合理化建议”开始，到“延误的工期不予顺延。”结束，无遮挡或裁切，可完整识别。\"\n}",
+    "vlm_text": "29.3 承包人在施工中提出的合理化建议涉及到对设计图纸或施工组织设计的更改及对材料、设备的换用，须经发包人项目代表同意。未经同意擅自更改或换用时，承包人承担由此发生的费用，并赔偿发包人的有关损失，延误的工期不予顺延。",
+    "consistency": "repaired_text_contained_in_long",
+    "consistent_with_long_text": true
+  },
+  "pair_249": {
+    "pair_id": "pair_249",
+    "side": "right",
+    "relation": "prefix",
+    "status": "clear_absence",
+    "original_text": "31.1 承包人在工程发生重大变更确定后14天内，可提出变更合同价款的报告，经发包人项目代表确认后调整合同价款。变更合同价款按下列原则进行：",
+    "repaired_text": "",
+    "confidence": 1.0,
+    "pages": [
+      20,
+      21
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_249_right_prefix_p020.png",
+    "reason": "图片中条款31.1在当前页底部被截断，下一页页首从条款31.2开始，未见31.1的续文，故判断该条款在当前可见范围内已结束。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"31.1\",\n  \"text\": \"\",\n  \"confidence\": 1.0,\n  \"reason\": \"图片中条款31.1在当前页底部被截断，下一页页首从条款31.2开始，未见31.1的续文，故判断该条款在当前可见范围内已结束。\"\n}",
+    "vlm_text": "",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_261": {
+    "pair_id": "pair_261",
+    "side": "right",
+    "relation": "prefix",
+    "status": "continued_text_found",
+    "original_text": "32.2 发包人收到竣工验收报告后28天内组织有关部门验收，并在验收后14天内给予认可或提出修改意见。",
+    "repaired_text": "32.2 发包人收到竣工验收报告后28天内组织有关部门验收，并在验收后14天内给予认可或提出修改意见。32.2 发包人收到竣工验收报告后 28 天内组织有关部门验收，并在验收后 14 天内给予认可或提出修改意见。承包人按要求修改，并承担由自身原因造成修改的费用。",
+    "confidence": 0.95,
+    "pages": [
+      20,
+      21
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_261_right_prefix_p020.png",
+    "reason": "图片中可见条款32.2的完整正文，包括其在当前页底部的结尾句“并承担由自身原因造成修改的费用”，该句紧接在“提出修改意见”之后，构成完整语义，无遮挡或缺失。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"32.2\",\n  \"text\": \"32.2 发包人收到竣工验收报告后 28 天内组织有关部门验收，并在验收后 14 天内给予认可或提出修改意见。承包人按要求修改，并承担由自身原因造成修改的费用。\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中可见条款32.2的完整正文，包括其在当前页底部的结尾句“并承担由自身原因造成修改的费用”，该句紧接在“提出修改意见”之后，构成完整语义，无遮挡或缺失。\"\n}",
+    "vlm_text": "32.2 发包人收到竣工验收报告后 28 天内组织有关部门验收，并在验收后 14 天内给予认可或提出修改意见。承包人按要求修改，并承担由自身原因造成修改的费用。",
+    "consistency": "not_consistent",
+    "consistent_with_long_text": false
+  },
+  "pair_268": {
+    "pair_id": "pair_268",
+    "side": "left",
+    "relation": "prefix",
+    "status": "clear_absence",
+    "original_text": "33.1 工程竣工验收通过后28 天内,承包人向发包人递交竣工结算报告及完整的结算资料(1)《建设\n工程施工合同》、补充协议(如有);(2)工程竣工图纸及资料;(3)双方确认追加(减)的工程价款;",
+    "repaired_text": "",
+    "confidence": 1.0,
+    "pages": [
+      21,
+      22
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_268_left_prefix_p021.png",
+    "reason": "当前页底部和下一页页首均无可见的33.1条款续文，该条款内容在当前页已结束，后续为33.2条款。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"33.1\",\n  \"text\": \"\",\n  \"confidence\": 1.0,\n  \"reason\": \"当前页底部和下一页页首均无可见的33.1条款续文，该条款内容在当前页已结束，后续为33.2条款。\"\n}",
+    "vlm_text": "",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_269": {
+    "pair_id": "pair_269",
+    "side": "left",
+    "relation": "suffix",
+    "status": "continued_text_found",
+    "original_text": "(4)双方确认的索赔、现场签证事项及价款;(5)投标文件;(6)招标文件;(7)图纸会审、设计变\n更单、技术核定单等变更资料;(8)结算书;(9)其他资料.双方按照协议书约定的合同价款及专用\n条款约定的合同价款调整内容,进行工程竣工结算.\n特别说明:",
+    "repaired_text": "(4)双方确认的索赔、现场签证事项及价款;(5)投标文件;(6)招标文件;(7)图纸会审、设计变\n更单、技术核定单等变更资料;(8)结算书;(9)其他资料.双方按照协议书约定的合同价款及专用\n条款约定的合同价款调整内容,进行工程竣工结算.\n特别说明:",
+    "confidence": 0.95,
+    "pages": [
+      20,
+      21
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_269_left_suffix_p021.png",
+    "reason": "图片中清晰可见条款(4)至(9)的完整列表及后续结算说明文字，无遮挡或截断，可确认为该条款的完整可见内容。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"(4)\",\n  \"text\": \"(4)双方确认的索赔、现场签证事项及价款; (5)投标文件; (6)招标文件; (7)图纸会审、设计变更单、技术核定单等变更资料; (8)结算书; (9)其他资料。双方按照协议书约定的合同价款及专用条款约定的合同价款调整内容，进行工程竣工结算。\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中清晰可见条款(4)至(9)的完整列表及后续结算说明文字，无遮挡或截断，可确认为该条款的完整可见内容。\"\n}",
+    "vlm_text": "(4)双方确认的索赔、现场签证事项及价款; (5)投标文件; (6)招标文件; (7)图纸会审、设计变更单、技术核定单等变更资料; (8)结算书; (9)其他资料。双方按照协议书约定的合同价款及专用条款约定的合同价款调整内容，进行工程竣工结算。",
+    "consistency": "repaired_text_contained_in_long",
+    "consistent_with_long_text": true
+  },
+  "pair_278": {
+    "pair_id": "pair_278",
+    "side": "right",
+    "relation": "prefix",
+    "status": "clear_absence",
+    "original_text": "34.1 缺陷责任期从工程竣工验收合格之日起计算。缺陷责任期的具体期限为24个月。",
+    "repaired_text": "",
+    "confidence": 1.0,
+    "pages": [
+      29,
+      30
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_278_right_prefix_p029.png",
+    "reason": "当前页底部及下一页页首均无条款34.1的可见续文或前文，该条款内容在当前页已完整显示并结束。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"34.1\",\n  \"text\": \"\",\n  \"confidence\": 1.0,\n  \"reason\": \"当前页底部及下一页页首均无条款34.1的可见续文或前文，该条款内容在当前页已完整显示并结束。\"\n}",
+    "vlm_text": "",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_299": {
+    "pair_id": "pair_299",
+    "side": "left",
+    "relation": "prefix",
+    "status": "continued_text_found",
+    "original_text": "36.3 承包人未能按合同约定履行自己的各项义务或发生错误,给发包人造成经济损失,发包人可按",
+    "repaired_text": "36.3 承包人未能按合同约定履行自己的各项义务或发生错误，给发包人造成经济损失，发包人可按36.2款确定的时限向承包人提出索赔。",
+    "confidence": 0.95,
+    "pages": [
+      22,
+      23
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_299_left_prefix_p022.png",
+    "reason": "图片中36.3条款的完整正文清晰可见，无截断或遮挡，且明确以句号结尾，表明该条款在当前页内已完整呈现。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"36.3\",\n  \"text\": \"36.3 承包人未能按合同约定履行自己的各项义务或发生错误，给发包人造成经济损失，发包人可按36.2款确定的时限向承包人提出索赔。\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中36.3条款的完整正文清晰可见，无截断或遮挡，且明确以句号结尾，表明该条款在当前页内已完整呈现。\"\n}",
+    "vlm_text": "36.3 承包人未能按合同约定履行自己的各项义务或发生错误，给发包人造成经济损失，发包人可按36.2款确定的时限向承包人提出索赔。",
+    "consistency": "repaired_text_contained_in_long",
+    "consistent_with_long_text": true
+  },
+  "pair_343": {
+    "pair_id": "pair_343",
+    "side": "right",
+    "relation": "prefix",
+    "status": "continued_text_found",
+    "original_text": "43.5 一方依据通用条款第43.2、43.3、43.4款约定要求解除合同的，应以书面形式向对方发出解除合同的通知，并在发出通知前7天告知对方，通知到达对方后7天合同解除。对解除合同有争议的，按本",
+    "repaired_text": "43.5 一方依据通用条款第43.2、43.3、43.4款约定要求解除合同的，应以书面形式向对方发出解除合同的通知，并在发出通知前7天告知对方，通知到达对方后7天合同解除。对解除合同有争议的，按本通用条款第37条关于争议的约定处理。",
+    "confidence": 0.95,
+    "pages": [
+      24,
+      25
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_343_right_prefix_p024.png",
+    "reason": "图片中43.5条款在当前页底部被截断，但下一页页首紧接显示了‘通用条款第37条关于争议的约定处理。’，该句是43.5条款的完整结尾，因此可确认续文存在且可见。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"43.5\",\n  \"text\": \"43.5 一方依据通用条款第43.2、43.3、43.4款约定要求解除合同的，应以书面形式向对方发出解除合同的通知，并在发出通知前7天告知对方，通知到达对方后7天合同解除。对解除合同有争议的，按本通用条款第37条关于争议的约定处理。\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中43.5条款在当前页底部被截断，但下一页页首紧接显示了‘通用条款第37条关于争议的约定处理。’，该句是43.5条款的完整结尾，因此可确认续文存在且可见。\"\n}",
+    "vlm_text": "43.5 一方依据通用条款第43.2、43.3、43.4款约定要求解除合同的，应以书面形式向对方发出解除合同的通知，并在发出通知前7天告知对方，通知到达对方后7天合同解除。对解除合同有争议的，按本通用条款第37条关于争议的约定处理。",
+    "consistency": "repaired_text_high_similarity",
+    "consistent_with_long_text": true
+  },
+  "pair_344": {
+    "pair_id": "pair_344",
+    "side": "left",
+    "relation": "prefix",
+    "status": "clear_absence",
+    "original_text": "43.6 合同解除后,承包人应妥善做好已完工程和已购材料、设备的保护和移交工作,按发包人要求将\n自有机械设备和人员撤出施工场地.发包人应为承包人撤出提供必要条件,并按合同约定支付已完工程价\n款.已经订货的材料、设备由订货方负责退货或解除订货合同.因未及时退货造成的损失由责任方承担.\n除此之外,有过错的一方应当赔偿因合同解除给对方造成的损失.",
+    "repaired_text": "43.6 合同解除后,承包人应妥善做好已完工程和已购材料、设备的保护和移交工作,按发包人要求将自有机械设备和人员撤出施工场地.发包人应为承包人撤出提供必要条件,并按合同约定支付已完工程价款.已经订货的材料、设备由订货方负责退货或解除订货合同.因未及时退货造成的损失由责任方承担.除此之外,有过错的一方应当赔偿因合同解除给对方造成的损失。",
+    "confidence": 1.0,
+    "pages": [
+      24,
+      25
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_344_left_prefix_p024.png",
+    "reason": "图片中43.6条款文字完整，句末无省略号或断句，且下文为43.7条款，无续文。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"43.6\",\n  \"text\": \"43.6 合同解除后,承包人应妥善做好已完工程和已购材料、设备的保护和移交工作,按发包人要求将自有机械设备和人员撤出施工场地.发包人应为承包人撤出提供必要条件,并按合同约定支付已完工程价款.已经订货的材料、设备由订货方负责退货或解除订货合同.因未及时退货造成的损失由责任方承担.除此之外,有过错的一方应当赔偿因合同解除给对方造成的损失。\",\n  \"confidence\": 1.0,\n  \"reason\": \"图片中43.6条款文字完整，句末无省略号或断句，且下文为43.7条款，无续文。\"\n}",
+    "vlm_text": "43.6 合同解除后,承包人应妥善做好已完工程和已购材料、设备的保护和移交工作,按发包人要求将自有机械设备和人员撤出施工场地.发包人应为承包人撤出提供必要条件,并按合同约定支付已完工程价款.已经订货的材料、设备由订货方负责退货或解除订货合同.因未及时退货造成的损失由责任方承担.除此之外,有过错的一方应当赔偿因合同解除给对方造成的损失。",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_345": {
+    "pair_id": "pair_345",
+    "side": "left",
+    "relation": "suffix",
+    "status": "clear_absence",
+    "original_text": "43.7 合同解除后,不影响双方在合同中约定的结算和清理条款的效力.",
+    "repaired_text": "43.7 合同解除后，不影响双方在合同中约定的结算和清理条款的效力。",
+    "confidence": 1.0,
+    "pages": [
+      24,
+      25
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_345_left_suffix_p025.png",
+    "reason": "图片中43.7条款文字完整，句末有句号，且其后为44.1条款，无续文或被遮挡内容。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"43.7\",\n  \"text\": \"43.7 合同解除后，不影响双方在合同中约定的结算和清理条款的效力。\",\n  \"confidence\": 1.0,\n  \"reason\": \"图片中43.7条款文字完整，句末有句号，且其后为44.1条款，无续文或被遮挡内容。\"\n}",
+    "vlm_text": "43.7 合同解除后，不影响双方在合同中约定的结算和清理条款的效力。",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_349": {
+    "pair_id": "pair_349",
+    "side": "left",
+    "relation": "suffix",
+    "status": "clear_absence",
+    "original_text": "44.3 合同的权利义务终止后,发包人与承包人应当遵循诚实信用原则,履行通知、协助、保密等义务.",
+    "repaired_text": "44.3 合同的权利义务终止后, 发包人与承包人应当遵循诚实信用原则, 履行通知、协助、保密等义务。",
+    "confidence": 1.0,
+    "pages": [
+      24,
+      25
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_349_left_suffix_p025.png",
+    "reason": "图片中该条款文字完整可见，句末无省略号或断行，且其后紧接新条款45，无续文。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"44.3\",\n  \"text\": \"44.3 合同的权利义务终止后, 发包人与承包人应当遵循诚实信用原则, 履行通知、协助、保密等义务。\",\n  \"confidence\": 1.0,\n  \"reason\": \"图片中该条款文字完整可见，句末无省略号或断行，且其后紧接新条款45，无续文。\"\n}",
+    "vlm_text": "44.3 合同的权利义务终止后, 发包人与承包人应当遵循诚实信用原则, 履行通知、协助、保密等义务。",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_374": {
+    "pair_id": "pair_374",
+    "side": "right",
+    "relation": "prefix",
+    "status": "continued_text_found",
+    "original_text": "23.2 本合同价款采用固定综合单价方式确定，本合同工程完工后，发包人和承包人依照双方在本合同中约定的综合单价计价标准以及经发包人项目经理确认的承包人实际完成的工程量确定本合同决算价款。本合同约定的综合单价为固定不变价格。本合同的固定综合单价已包括了承包人实施和完成本合同规定计量单位工程所需的一切税费，图纸技术、相关施工规范要求范围内的检测费，以及承包人承担本合同明示和隐含的所有责任、义务和风险所应取得的报酬等相关费用。\n本合同综合单价所包含的风险范围包括但不仅限于：承包人报价漏项和偏差等情形导致的任何成本或费用的变化风险或/和责任；施工工艺、施工条件（包括地下、地上障碍物处理）、施工工艺及技术措施、材料价格、材料损耗、人工、施工机械、安装、维护、管理、设备卸车、二次搬运、保管、冬（雨）季施工，夜间、农忙及节假日施工、施工组织设计、施工技术措施、安全文明施工措施、临时设施的搭设、维修和拆除、施工期间的气候影响，以及保险、利润、税金、有关政策性文件规定、政府调整定价或定价标准等本合同价款构成因素发生变动所引发的任何成本或费用变化风险或/和责任。\n在前款约定的风险范围内，承包人对本合同约定的全部承包工程实行价格包干，不因上述风险范围内的任何原因和发包人的签证而调整合同价款，但以下情况除外：",
+    "repaired_text": "23.2 本合同价款采用固定综合单价方式确定，本合同工程完工后，发包人和承包人依照双方在本合同中约定的综合单价计价标准以及经发包人项目经理确认的承包人实际完成的工程量确定本合同决算价款。本合同约定的综合单价为固定不变价格。本合同的固定综合单价已包括了承包人实施和完成本合同规定计量单位工程所需的一切税费，图纸技术、相关施工规范要求范围内的检测费，以及承包人承担本合同明示和隐含的所有责任、义务和风险所应取得的报酬等相关费用。\n本合同综合单价所包含的风险范围包括但不仅限于：承包人报价漏项和偏差等情形导致的任何成本或费用的变化风险或/和责任；施工工艺、施工条件（包括地下、地上障碍物处理）、施工工艺及技术措施、材料价格、材料损耗、人工、施工机械、安装、维护、管理、设备卸车、二次搬运、保管、冬（雨）季施工，夜间、农忙及节假日施工、施工组织设计、施工技术措施、安全文明施工措施、临时设施的搭设、维修和拆除、施工期间的气候影响，以及保险、利润、税金、有关政策性文件规定、政府调整定价或定价标准等本合同价款构成因素发生变动所引发的任何成本或费用变化风险或/和责任。\n在前款约定的风险范围内，承包人对本合同约定的全部承包工程实行价格包干，不因上述风险范围内的任何原因和发包人的签证而调整合同价款，但以下情况除外：在前款约定的风险范围内，承包人对本合同约定的全部承包工程实行价格包干，不因上述风险范围内的任何原因和发包人的签证而调整合同价款，但以下情况除外：\n（1）发包人要求增加本合同承包范围以外的工程内容；\n承包人应当于变更事项发生之日起7天内向发包人提出调整合同价款的要求，否则视为承包人放弃调整合同价款，发包人可不再予以处理。",
+    "confidence": 0.95,
+    "pages": [
+      27,
+      28
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_374_right_prefix_p027.png",
+    "reason": "图片中清晰可见条款23.2的结尾部分及紧接其后的例外情形（1），文字完整、无遮挡，可确认为该条款的可见续文。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"23.2\",\n  \"text\": \"在前款约定的风险范围内，承包人对本合同约定的全部承包工程实行价格包干，不因上述风险范围内的任何原因和发包人的签证而调整合同价款，但以下情况除外：\\n（1）发包人要求增加本合同承包范围以外的工程内容；\\n承包人应当于变更事项发生之日起7天内向发包人提出调整合同价款的要求，否则视为承包人放弃调整合同价款，发包人可不再予以处理。\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中清晰可见条款23.2的结尾部分及紧接其后的例外情形（1），文字完整、无遮挡，可确认为该条款的可见续文。\"\n}",
+    "vlm_text": "在前款约定的风险范围内，承包人对本合同约定的全部承包工程实行价格包干，不因上述风险范围内的任何原因和发包人的签证而调整合同价款，但以下情况除外：\n（1）发包人要求增加本合同承包范围以外的工程内容；\n承包人应当于变更事项发生之日起7天内向发包人提出调整合同价款的要求，否则视为承包人放弃调整合同价款，发包人可不再予以处理。",
+    "consistency": "repaired_text_contained_in_long",
+    "consistent_with_long_text": true
+  },
+  "pair_425": {
+    "pair_id": "pair_425",
+    "side": "left",
+    "relation": "prefix",
+    "status": "clear_absence",
+    "original_text": "附件1:《工程质量保修协议书》\n工程质量保修协议书\n发包人(全称):中冶京诚工程技术有限公司\n承包人(全称):北京中山消防保安技术有限公司\n发包人、承包人根据《中华人民共和国建筑法》、《建设工程质量管理条例》和《房屋建筑工程质量\n保修办法》,经协商一致,对2025 年至2026 年度亦庄园区消防安防设备修缮服务集中采购(工程全称)\n签订工程质量保修书.承包人按照国家《建设工程质量管理条例》及双方约定承担工程质量缺陷保修责任.\n工程保修概况",
+    "repaired_text": "",
+    "confidence": 1.0,
+    "pages": [
+      32,
+      33
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_425_left_prefix_p032.png",
+    "reason": "当前页底部至下一页页首之间无任何可见的‘附件1’相关文字，该条款内容在当前可见区域已结束。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"附件1\",\n  \"text\": \"\",\n  \"confidence\": 1.0,\n  \"reason\": \"当前页底部至下一页页首之间无任何可见的‘附件1’相关文字，该条款内容在当前可见区域已结束。\"\n}",
+    "vlm_text": "",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_443": {
+    "pair_id": "pair_443",
+    "side": "right",
+    "relation": "prefix",
+    "status": "continued_text_found",
+    "original_text": "2. 本工程及各分部分项工程质量，即使经竣工验收符合合同要求，若发包人抽检到分项工程中允许偏",
+    "repaired_text": "2. 本工程及各分部分项工程质量，即使经竣工验收符合合同要求，若发包人抽检到分项工程中允许偏差项目汇总超出允许偏差范围的、基本项目未达到优良的或不符合观感要求的观感项目，仍属承包人保修范围，承包人应按照发包人要求进行返修。",
+    "confidence": 0.95,
+    "pages": [
+      32,
+      33
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_443_right_prefix_p032.png",
+    "reason": "图片中清晰可见条款2的完整正文，从“本工程及各分部分项工程质量”起，至“承包人应按照发包人要求进行返修。”止，无遮挡或截断。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"2\",\n  \"text\": \"2. 本工程及各分部分项工程质量，即使经竣工验收符合合同要求，若发包人抽检到分项工程中允许偏差项目汇总超出允许偏差范围的、基本项目未达到优良的或不符合观感要求的观感项目，仍属承包人保修范围，承包人应按照发包人要求进行返修。\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中清晰可见条款2的完整正文，从“本工程及各分部分项工程质量”起，至“承包人应按照发包人要求进行返修。”止，无遮挡或截断。\"\n}",
+    "vlm_text": "2. 本工程及各分部分项工程质量，即使经竣工验收符合合同要求，若发包人抽检到分项工程中允许偏差项目汇总超出允许偏差范围的、基本项目未达到优良的或不符合观感要求的观感项目，仍属承包人保修范围，承包人应按照发包人要求进行返修。",
+    "consistency": "repaired_text_contained_in_long",
+    "consistent_with_long_text": true
+  },
+  "pair_482": {
+    "pair_id": "pair_482",
+    "side": "right",
+    "relation": "suffix",
+    "status": "continued_text_found",
+    "original_text": "《绿色施工导则》《建设项目环境影响报告书》组织施工，保证环境保护资金和设备设施投入，确保建筑施工现场的固（液）体废弃物、气体、噪声、扬尘等的排放符合国家和地方法律法规要求。",
+    "repaired_text": "《绿色施工导则》《建设项目环境影响报告书》组织施工，保证环境保护资金和设备设施投入，确保建筑施工现场的固（液）体废弃物、气体、噪声、扬尘等的排放符合国家和地方法律法规要求。",
+    "confidence": 0.95,
+    "pages": [
+      36,
+      37
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_482_right_suffix_p037.png",
+    "reason": "图片中清晰可见该段文字，且其内容承接上文‘严格按照《建筑工程绿色施工规范》’，属于同一条款的延续，无遮挡或裁切，可完整识别。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"未知条款\",\n  \"text\": \"《绿色施工导则》《建设项目环境影响报告书》组织施工，保证环境保护资金和设备设施投入，确保建筑施工现场的固（液）体废弃物、气体、噪声、扬尘等的排放符合国家和地方法律法规要求。\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中清晰可见该段文字，且其内容承接上文‘严格按照《建筑工程绿色施工规范》’，属于同一条款的延续，无遮挡或裁切，可完整识别。\"\n}",
+    "vlm_text": "《绿色施工导则》《建设项目环境影响报告书》组织施工，保证环境保护资金和设备设施投入，确保建筑施工现场的固（液）体废弃物、气体、噪声、扬尘等的排放符合国家和地方法律法规要求。",
+    "consistency": "repaired_text_contained_in_long",
+    "consistent_with_long_text": true
+  },
+  "pair_493": {
+    "pair_id": "pair_493",
+    "side": "right",
+    "relation": "prefix",
+    "status": "clear_absence",
+    "original_text": "一、工程项目：\n工程名称：2025年至2026年度亦庄园区消防安防设备修缮服务集中采购\n工程地点：北京经济技术开发区建安街7号、北京经济技术开发区同济南路甲18号",
+    "repaired_text": "",
+    "confidence": 1.0,
+    "pages": [
+      38,
+      39
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_493_right_prefix_p038.png",
+    "reason": "当前页底部至下一页页首之间无可见的条款一的续文或前文，该条款内容在当前页已完整显示。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"一\",\n  \"text\": \"\",\n  \"confidence\": 1.0,\n  \"reason\": \"当前页底部至下一页页首之间无可见的条款一的续文或前文，该条款内容在当前页已完整显示。\"\n}",
+    "vlm_text": "",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_517": {
+    "pair_id": "pair_517",
+    "side": "right",
+    "relation": "prefix",
+    "status": "continued_text_found",
+    "original_text": "23. 承包人应督促租赁单位对特种设备进行定期的检查、维护、保养，并聘请第三方对特种设备定期",
+    "repaired_text": "23. 承包人应督促租赁单位对特种设备进行定期的检查、维护、保养，并聘请第三方对特种设备定期进行检测检验。",
+    "confidence": 0.95,
+    "pages": [
+      39,
+      40
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_517_right_prefix_p039.png",
+    "reason": "图片中可见条款23的完整正文，从‘承包人应督促租赁单位...’开始，到‘...进行检测检验。’结束，中间无遮挡或缺失，且下一行开头‘进行检测检验。’是该条款的延续，确认文本完整。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"23\",\n  \"text\": \"23. 承包人应督促租赁单位对特种设备进行定期的检查、维护、保养，并聘请第三方对特种设备定期进行检测检验。\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中可见条款23的完整正文，从‘承包人应督促租赁单位...’开始，到‘...进行检测检验。’结束，中间无遮挡或缺失，且下一行开头‘进行检测检验。’是该条款的延续，确认文本完整。\"\n}",
+    "vlm_text": "23. 承包人应督促租赁单位对特种设备进行定期的检查、维护、保养，并聘请第三方对特种设备定期进行检测检验。",
+    "consistency": "repaired_text_contained_in_long",
+    "consistent_with_long_text": true
+  },
+  "pair_539": {
+    "pair_id": "pair_539",
+    "side": "right",
+    "relation": "prefix",
+    "status": "clear_absence",
+    "original_text": "43. 本安全生产管理协议书作为合同附件，与合同具有同等效力。",
+    "repaired_text": "43. 本安全生产管理协议书作为合同附件，与合同具有同等效力。",
+    "confidence": 1.0,
+    "pages": [
+      41,
+      42
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_539_right_prefix_p041.png",
+    "reason": "图片中条款43的文本完整可见，其后无任何续文或换行，下方直接为页码和附表标题，表明该条款在当前页已结束。",
+    "raw_response": "{\n  \"status\": \"clear_absence\",\n  \"clause_no\": \"43\",\n  \"text\": \"43. 本安全生产管理协议书作为合同附件，与合同具有同等效力。\",\n  \"confidence\": 1.0,\n  \"reason\": \"图片中条款43的文本完整可见，其后无任何续文或换行，下方直接为页码和附表标题，表明该条款在当前页已结束。\"\n}",
+    "vlm_text": "43. 本安全生产管理协议书作为合同附件，与合同具有同等效力。",
+    "consistency": "not_applicable",
+    "consistent_with_long_text": false
+  },
+  "pair_542": {
+    "pair_id": "pair_542",
+    "side": "right",
+    "relation": "prefix",
+    "status": "continued_text_found",
+    "original_text": "第二条 发包人责任\n（一）不准向承包人索要或接受回扣、礼品、礼金、有价证券（卡）、贵重物品、好处费、感谢费等；不准在承包人报销或处理任何应由发包人及个人支付的费用。\n（二）不准参加承包人组织的可能影响公正执行公务的宴请和娱乐休闲、健身、旅游等活动，以及与承包人赌博。\n（三）不准要求、暗示或接受承包人为个人装修住房、婚丧嫁娶、家属和子女的工作安排以及出国出境、旅游等提供便利或资助。\n（四）不准要求或接受承包人为个人或单位无偿购置或提供交通工具、家具家电、高档办公用品、住房等。\n（五）不准个人与承包人发生任何形式的借款、租赁等经济往来。\n（六）不准通过虚增工程量、虚假签证、违规处置废旧物资等方式，从承包人处套取资金私设“小金库”。\n（七）不准向承包人介绍或推荐亲属及其他特定关系人从事与项目有关的工程分包、劳务分包、材料设备供应等经济活动。\n（八）不准向承包人泄露属于保密阶段的招标、采购等商业信息。\n（九）发包人工作人员在履行职责、行使管理职权过程中不得以任何形式要求承包人提供其他经济活",
+    "repaired_text": "第二条 发包人责任\n（一）不准向承包人索要或接受回扣、礼品、礼金、有价证券（卡）、贵重物品、好处费、感谢费等；不准在承包人报销或处理任何应由发包人及个人支付的费用。\n（二）不准参加承包人组织的可能影响公正执行公务的宴请和娱乐休闲、健身、旅游等活动，以及与承包人赌博。\n（三）不准要求、暗示或接受承包人为个人装修住房、婚丧嫁娶、家属和子女的工作安排以及出国出境、旅游等提供便利或资助。\n（四）不准要求或接受承包人为个人或单位无偿购置或提供交通工具、家具家电、高档办公用品、住房等。\n（五）不准个人与承包人发生任何形式的借款、租赁等经济往来。\n（六）不准通过虚增工程量、虚假签证、违规处置废旧物资等方式，从承包人处套取资金私设“小金库”。\n（七）不准向承包人介绍或推荐亲属及其他特定关系人从事与项目有关的工程分包、劳务分包、材料设备供应等经济活动。\n（八）不准向承包人泄露属于保密阶段的招标、采购等商业信息。\n（九）发包人工作人员在履行职责、行使管理职权过程中不得以任何形式要求承包人提供其他经济活（九）发包人工作人员在履行职责、行使管理职权过程中不得以任何形式要求承包人提供其他经济活动。\n（十）发包人不得授意“第三方”向承包人索贿。",
+    "confidence": 0.95,
+    "pages": [
+      48,
+      49
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_542_right_prefix_p048.png",
+    "reason": "图片中清晰可见第二条第（九）款末尾“其他经济活”及下一行“动。”，并完整显示第（十）款全文，表明该条款在当前页底部未结束，续文在下一页页首可见。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"第二条\",\n  \"text\": \"（九）发包人工作人员在履行职责、行使管理职权过程中不得以任何形式要求承包人提供其他经济活动。\\n（十）发包人不得授意“第三方”向承包人索贿。\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中清晰可见第二条第（九）款末尾“其他经济活”及下一行“动。”，并完整显示第（十）款全文，表明该条款在当前页底部未结束，续文在下一页页首可见。\"\n}",
+    "vlm_text": "（九）发包人工作人员在履行职责、行使管理职权过程中不得以任何形式要求承包人提供其他经济活动。\n（十）发包人不得授意“第三方”向承包人索贿。",
+    "consistency": "repaired_text_contained_in_long",
+    "consistent_with_long_text": true
+  },
+  "pair_549": {
+    "pair_id": "pair_549",
+    "side": "right",
+    "relation": "suffix",
+    "status": "continued_text_found",
+    "original_text": "工程均有保密要求，承包人在合同签订三年内履行保密义务，未经发包人事先书面同意，承包人不得将本合同项下工程图纸以任何方式提供或转让给任何第三人用于任何目的。",
+    "repaired_text": "工程均有保密要求，承包人在合同签订三年内履行保密义务，未经发包人事先书面同意，承包人不得将本合同项下工程图纸以任何方式提供或转让给任何第三人用于任何目的。",
+    "confidence": 0.95,
+    "pages": [
+      6,
+      7
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_549_right_suffix_p007.png",
+    "reason": "该段文字在图片中完整可见，位于条款4.5之后、条款4.3之前，属于独立段落，无截断或遮挡，可确认为当前页可见的完整条款内容。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"未知条款\",\n  \"text\": \"工程均有保密要求，承包人在合同签订三年内履行保密义务，未经发包人事先书面同意，承包人不得将本合同项下工程图纸以任何方式提供或转让给任何第三人用于任何目的。\",\n  \"confidence\": 0.95,\n  \"reason\": \"该段文字在图片中完整可见，位于条款4.5之后、条款4.3之前，属于独立段落，无截断或遮挡，可确认为当前页可见的完整条款内容。\"\n}",
+    "vlm_text": "工程均有保密要求，承包人在合同签订三年内履行保密义务，未经发包人事先书面同意，承包人不得将本合同项下工程图纸以任何方式提供或转让给任何第三人用于任何目的。",
+    "consistency": "repaired_text_contained_in_long",
+    "consistent_with_long_text": true
+  },
+  "pair_551": {
+    "pair_id": "pair_551",
+    "side": "right",
+    "relation": "prefix",
+    "status": "continued_text_found",
+    "original_text": "34.1 缺陷责任期从工程竣工验收合格之日起计算。合同双方应在专用条款约定缺陷责任期的具体期",
+    "repaired_text": "34.1 缺陷责任期从工程竣工验收合格之日起计算。合同双方应在专用条款约定缺陷责任期的具体期限，但该期限最长不超过24个月。",
+    "confidence": 0.95,
+    "pages": [
+      21,
+      22
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_551_right_prefix_p021.png",
+    "reason": "图片中可见条款34.1的开头文字，并在下一段开头紧接其后可见‘限，但该期限最长不超过24个月。’，可确认为同一条款的续文，且文字清晰完整。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"34.1\",\n  \"text\": \"34.1 缺陷责任期从工程竣工验收合格之日起计算。合同双方应在专用条款约定缺陷责任期的具体期限，但该期限最长不超过24个月。\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中可见条款34.1的开头文字，并在下一段开头紧接其后可见‘限，但该期限最长不超过24个月。’，可确认为同一条款的续文，且文字清晰完整。\"\n}",
+    "vlm_text": "34.1 缺陷责任期从工程竣工验收合格之日起计算。合同双方应在专用条款约定缺陷责任期的具体期限，但该期限最长不超过24个月。",
+    "consistency": "repaired_text_high_similarity",
+    "consistent_with_long_text": true
+  },
+  "pair_573": {
+    "pair_id": "pair_573",
+    "side": "right",
+    "relation": "prefix",
+    "status": "continued_text_found",
+    "original_text": "7. 严格遵守政府和发包人在环境保护方面的要求，在施工过程中严格按照《建筑工程绿色施工规范》",
+    "repaired_text": "7. 严格遵守政府和发包人在环境保护方面的要求，在施工过程中严格按照《建筑工程绿色施工规范》《绿色施工导则》《建设项目环境影响报告书》组织施工，保证环境保护资金和设备设施投入，确保建筑施工现场的固（液）体废弃物、气体、噪声、扬尘等的排放符合国家和地方法律法规要求。",
+    "confidence": 0.95,
+    "pages": [
+      36,
+      37
+    ],
+    "image_path": "runs/527p1_resplit_verify/truncation_repair/images/pair_573_right_prefix_p036.png",
+    "reason": "图片中可见条款7的开头文字，其后紧接的下一行文字是《绿色施工导则》《建设项目环境影响报告书》组织施工...，表明该条款在当前页底部并未结束，而是延续到下一页顶部，且文字清晰可读。",
+    "raw_response": "{\n  \"status\": \"continued_text_found\",\n  \"clause_no\": \"7\",\n  \"text\": \"7. 严格遵守政府和发包人在环境保护方面的要求，在施工过程中严格按照《建筑工程绿色施工规范》《绿色施工导则》《建设项目环境影响报告书》组织施工，保证环境保护资金和设备设施投入，确保建筑施工现场的固（液）体废弃物、气体、噪声、扬尘等的排放符合国家和地方法律法规要求。\",\n  \"confidence\": 0.95,\n  \"reason\": \"图片中可见条款7的开头文字，其后紧接的下一行文字是《绿色施工导则》《建设项目环境影响报告书》组织施工...，表明该条款在当前页底部并未结束，而是延续到下一页顶部，且文字清晰可读。\"\n}",
+    "vlm_text": "7. 严格遵守政府和发包人在环境保护方面的要求，在施工过程中严格按照《建筑工程绿色施工规范》《绿色施工导则》《建设项目环境影响报告书》组织施工，保证环境保护资金和设备设施投入，确保建筑施工现场的固（液）体废弃物、气体、噪声、扬尘等的排放符合国家和地方法律法规要求。",
+    "consistency": "repaired_text_contained_in_long",
+    "consistent_with_long_text": true
+  }
+}

@@ -1,0 +1,465 @@
+from __future__ import annotations
+
+"""Assemble LLM pair judgments into final DiffResult objects."""
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+from pmod.processing.results.key_fields import (
+    _has_high_sensitivity_field,
+    _has_key_field_conflict,
+    _key_field_diff_type,
+    _key_field_summary,
+)
+from pmod.processing.results.layers import (
+    _classify_result_layer,
+    _looks_like_attachment_parse_issue,
+    _looks_like_evidence_subset_issue,
+    _looks_like_ocr_truncation_issue,
+    _looks_like_orphan_presence_issue,
+    _looks_like_signature_info_issue,
+    _looks_like_truncation_issue,
+    _looks_like_truncation_repair_issue,
+    _should_suppress_orphan_presence,
+    _should_suppress_repaired_truncation,
+    _should_suppress_evidence_subset,
+)
+
+logger = logging.getLogger("pdf_compare")
+
+def merge_results(
+    pairs, left_map, right_map, llm_results,
+    ext_thr, match_thr, diff_thr,
+    parse_issues=None,
+    truncation_flags=None,
+    truncation_repairs=None,
+    orphan_presence_repairs=None,
+    evidence_subset_repairs=None,
+    evidence_map=None,
+):
+    llm_map = {r.pair_id: r for r in llm_results}
+    diff_results = []
+    diff_counter = 0
+
+    for pair in pairs:
+        llm = llm_map.get(pair.pair_id)
+        if _should_skip_llm_result(llm):
+            continue
+
+        lc = left_map.get(pair.left_clause_id or "")
+        rc = right_map.get(pair.right_clause_id or "")
+
+        if _should_suppress_repaired_truncation(pair, truncation_repairs or {}):
+            logger.info(f"OCR截断局部修复一致，跳过报告: {pair.pair_id}")
+            continue
+        if _should_suppress_orphan_presence(pair, orphan_presence_repairs or {}):
+            logger.info(f"落单项局部可见性核验一致，跳过报告: {pair.pair_id}")
+            continue
+        if _should_suppress_evidence_subset(pair, evidence_subset_repairs or {}):
+            logger.info(f"关键字段子集局部核验一致，跳过报告: {pair.pair_id}")
+            continue
+
+        diff_counter += 1
+        candidate = _build_candidate(
+            diff_id=f"diff_{diff_counter:04d}",
+            pair=pair,
+            lc=lc,
+            rc=rc,
+            llm=llm,
+            evidence_items=(evidence_map.get(pair.pair_id, []) if evidence_map else []),
+            ext_thr=ext_thr,
+            match_thr=match_thr,
+            diff_thr=diff_thr,
+        )
+        _apply_ocr_truncation_fragment_rule(candidate)
+        _apply_issue_rules(
+            candidate,
+            left_map=left_map,
+            right_map=right_map,
+            parse_issues=parse_issues or [],
+            truncation_flags=truncation_flags or {},
+            truncation_repairs=truncation_repairs or {},
+            orphan_presence_repairs=orphan_presence_repairs or {},
+            evidence_subset_repairs=evidence_subset_repairs or {},
+        )
+        _apply_layer_postprocess(candidate)
+        _apply_toc_mismatch_fallback(candidate, left_map, right_map)
+        _finalize_result_layer(candidate)
+        diff_results.append(_to_diff_result(candidate))
+
+    return diff_results
+
+
+def _should_skip_llm_result(llm) -> bool:
+    if not llm or not llm.is_different:
+        return True
+    return llm.diff_type in ("无差异", "未调用LLM", "未调用LLM（干跑）")
+
+
+@dataclass
+class DiffCandidate:
+    diff_id: str
+    pair: Any
+    lc: Any
+    rc: Any
+    llm: Any
+    evidence_items: list[Any]
+    left_text: str
+    right_text: str
+    left_pages: list[int]
+    right_pages: list[int]
+    is_presence_type: bool
+    extraction_conf: float
+    match_conf: float | None
+    diff_conf: float
+    presence_conf: float | None
+    confidence_level: str
+    review_reasons: list[str] = field(default_factory=list)
+    need_review: bool = False
+    final_diff_type: str = ""
+    final_severity: str = ""
+    final_summary: str = ""
+    key_field_conflict: bool = False
+    result_layer: str = "review_item"
+
+
+def _build_candidate(
+    *,
+    diff_id: str,
+    pair,
+    lc,
+    rc,
+    llm,
+    evidence_items,
+    ext_thr: float,
+    match_thr: float,
+    diff_thr: float,
+) -> DiffCandidate:
+    left_text = lc.text if lc else ""
+    right_text = rc.text if rc else ""
+    left_pages = list(range(lc.page_start, lc.page_end + 1)) if lc else []
+    right_pages = list(range(rc.page_start, rc.page_end + 1)) if rc else []
+    is_presence_type = pair.match_type in ("extra_in_right", "missing_in_right")
+
+    extraction_conf = min(
+        lc.confidence if lc and lc.confidence else 0.5,
+        rc.confidence if rc and rc.confidence else 0.5,
+    ) if (lc or rc) else 0.5
+    diff_conf = llm.diff_confidence
+
+    if is_presence_type:
+        match_conf = None
+        existing_clause = rc if pair.match_type == "extra_in_right" else lc
+        presence_conf = existing_clause.confidence if existing_clause and existing_clause.confidence else 0.8
+        overall = min(presence_conf, diff_conf)
+    else:
+        match_conf = pair.match_confidence
+        presence_conf = None
+        overall = min(extraction_conf, match_conf, diff_conf)
+
+    if overall >= 0.90:
+        conf_level = "high"
+    elif overall >= 0.70:
+        conf_level = "medium"
+    else:
+        conf_level = "low"
+
+    review_reasons = []
+    if extraction_conf < ext_thr and not is_presence_type:
+        review_reasons.append(f"提取置信度低({extraction_conf:.2f})")
+    if match_conf is not None and match_conf < match_thr:
+        review_reasons.append(f"匹配置信度低({match_conf:.2f})")
+    if diff_conf < diff_thr:
+        review_reasons.append(f"判断置信度低({diff_conf:.2f})")
+
+    if is_presence_type and not review_reasons:
+        if pair.match_type == "extra_in_right":
+            review_reasons.append("右侧存在新增内容，建议确认是否属于业务允许新增")
+        else:
+            review_reasons.append("左侧内容在右侧未找到对应内容，建议人工复核")
+    elif llm.need_human_review and not review_reasons:
+        review_reasons.append("LLM 建议人工复核")
+
+    need_review = bool(review_reasons) or llm.need_human_review
+    key_field_conflict = _has_key_field_conflict(evidence_items)
+
+    candidate = DiffCandidate(
+        diff_id=diff_id,
+        pair=pair,
+        lc=lc,
+        rc=rc,
+        llm=llm,
+        evidence_items=evidence_items,
+        left_text=left_text,
+        right_text=right_text,
+        left_pages=left_pages,
+        right_pages=right_pages,
+        is_presence_type=is_presence_type,
+        extraction_conf=extraction_conf,
+        match_conf=match_conf,
+        diff_conf=diff_conf,
+        presence_conf=presence_conf,
+        confidence_level=conf_level,
+        review_reasons=review_reasons,
+        need_review=need_review,
+        final_diff_type=llm.diff_type,
+        final_severity=llm.severity,
+        final_summary=llm.summary,
+        key_field_conflict=key_field_conflict,
+    )
+    candidate.result_layer = _classify_candidate(candidate)
+    return candidate
+
+
+def _classify_candidate(candidate: DiffCandidate) -> str:
+    return _classify_result_layer(
+        pair=candidate.pair,
+        lc=candidate.lc,
+        rc=candidate.rc,
+        diff_type=candidate.final_diff_type,
+        summary=candidate.final_summary,
+        match_conf=candidate.match_conf,
+        diff_conf=candidate.diff_conf,
+        need_review=candidate.need_review,
+        key_field_conflict=candidate.key_field_conflict,
+    )
+
+
+def _append_review_reason(candidate: DiffCandidate, reason: str) -> None:
+    if reason not in candidate.review_reasons:
+        candidate.review_reasons.append(reason)
+
+
+def _apply_ocr_truncation_fragment_rule(candidate: DiffCandidate) -> None:
+    if candidate.key_field_conflict:
+        return
+    if not _looks_like_ocr_truncation_issue(
+        pair=candidate.pair,
+        lc=candidate.lc,
+        rc=candidate.rc,
+        diff_type=candidate.final_diff_type,
+        left_text=candidate.left_text,
+        right_text=candidate.right_text,
+    ):
+        return
+    candidate.final_diff_type = "OCR文本不完整，需人工复核"
+    candidate.final_severity = "medium" if candidate.final_severity == "high" else candidate.final_severity
+    candidate.final_summary = (
+        "一侧文本疑似为扫描/OCR截断后的可见片段，不能据此判定真实新增、缺失或实质变化，"
+        "建议人工核查原PDF可见文字。"
+    )
+    _append_review_reason(candidate, "扫描件/OCR文本疑似不完整，不能直接判定真实内容差异")
+    candidate.need_review = True
+    if candidate.result_layer != "merged_item":
+        candidate.result_layer = "review_item"
+
+
+def _apply_issue_rules(
+    candidate: DiffCandidate,
+    *,
+    left_map,
+    right_map,
+    parse_issues: list[dict],
+    truncation_flags: dict,
+    truncation_repairs: dict,
+    orphan_presence_repairs: dict,
+    evidence_subset_repairs: dict,
+) -> None:
+    pair = candidate.pair
+    lc = candidate.lc
+    rc = candidate.rc
+
+    attachment_parse_issue = _looks_like_attachment_parse_issue(pair, lc, rc, left_map, right_map, parse_issues)
+    signature_info_issue = _looks_like_signature_info_issue(pair, lc, rc)
+    truncation_issue = _looks_like_truncation_issue(pair, lc, rc, truncation_flags, truncation_repairs)
+    repair_parse_issue = _looks_like_truncation_repair_issue(pair, truncation_repairs)
+    orphan_presence_issue = _looks_like_orphan_presence_issue(pair, orphan_presence_repairs)
+    evidence_subset_issue = _looks_like_evidence_subset_issue(pair, evidence_subset_repairs)
+
+    if evidence_subset_issue:
+        candidate.final_diff_type = "系统解析异常/关键字段OCR漏抽核验"
+        candidate.final_severity = "low"
+        candidate.final_summary = evidence_subset_issue
+        _append_review_reason(candidate, "关键字段疑似OCR漏抽，已做原图局部核验，未纳入确认差异")
+        candidate.need_review = True
+        candidate.result_layer = "parsing_issue"
+    elif candidate.key_field_conflict:
+        candidate.final_diff_type = _key_field_diff_type(candidate.evidence_items, candidate.final_diff_type)
+        candidate.final_severity = "high" if _has_high_sensitivity_field(candidate.evidence_items) else "medium"
+        candidate.final_summary = _key_field_summary(candidate.evidence_items, candidate.final_summary)
+        _append_review_reason(candidate, "关键字段存在明确差异，不能按OCR/匹配问题降级")
+        candidate.need_review = bool(candidate.review_reasons) or candidate.llm.need_human_review
+        candidate.result_layer = "confirmed_diff"
+    elif truncation_issue:
+        candidate.final_diff_type = "系统解析异常/OCR截断"
+        candidate.final_severity = "low"
+        candidate.final_summary = truncation_issue
+        _append_review_reason(candidate, "OCR文本疑似页底/跨页截断，未纳入合同差异判断")
+        candidate.need_review = True
+        candidate.result_layer = "parsing_issue"
+    elif repair_parse_issue:
+        candidate.final_diff_type = "系统解析异常/局部区域不可读"
+        candidate.final_severity = "low"
+        candidate.final_summary = repair_parse_issue
+        _append_review_reason(candidate, "OCR截断局部扩展后仍不可读，未纳入合同差异判断")
+        candidate.need_review = True
+        candidate.result_layer = "parsing_issue"
+    elif orphan_presence_issue:
+        candidate.final_diff_type = "系统解析异常/局部可见性核验"
+        candidate.final_severity = "low"
+        candidate.final_summary = orphan_presence_issue
+        _append_review_reason(candidate, "落单缺失/新增已做对侧原图局部核验，未纳入确认差异")
+        candidate.need_review = True
+        candidate.result_layer = "parsing_issue"
+    elif pair.match_type == "attachment_parse_issue_pair":
+        candidate.final_diff_type = "解析异常/附件OCR不完整"
+        candidate.final_severity = "medium"
+        candidate.final_summary = (
+            "同一附件在两侧均出现，但一侧仅识别到标题、签署或盖章信息，"
+            "另一侧为较完整正文/表格；疑似扫描件附件OCR解析不完整，"
+            "无法确认附件正文是否完整一致，需人工核查原PDF。"
+        )
+        _append_review_reason(candidate, "附件一侧仅识别到标题/盖章，不能按真实新增或缺失处理")
+        candidate.need_review = True
+        candidate.result_layer = "parsing_issue"
+    elif attachment_parse_issue:
+        candidate.final_diff_type = "解析异常/附件OCR不完整"
+        candidate.final_severity = "medium"
+        candidate.final_summary = attachment_parse_issue
+        _append_review_reason(candidate, "附件页存在OCR失败或解析不完整，不能直接判定为真实缺失/新增")
+        candidate.need_review = True
+        candidate.result_layer = "parsing_issue"
+    elif signature_info_issue:
+        candidate.final_diff_type = "签署/盖章信息需复核"
+        candidate.final_severity = "low"
+        candidate.final_summary = signature_info_issue
+        _append_review_reason(candidate, "签署/盖章信息不作为正文条款差异，需按原件复核")
+        candidate.need_review = True
+        candidate.result_layer = "review_item"
+
+
+def _apply_layer_postprocess(candidate: DiffCandidate) -> None:
+    if candidate.result_layer == "parsing_issue":
+        candidate.final_severity = "low" if candidate.final_severity == "high" else candidate.final_severity
+        if candidate.final_diff_type == "解析异常/附件OCR不完整":
+            candidate.final_severity = "medium"
+        elif candidate.final_diff_type == "系统解析异常/OCR截断":
+            candidate.final_severity = "low"
+        elif candidate.pair.match_type == "extra_in_right":
+            candidate.final_diff_type = "解析异常/疑似未匹配"
+        elif candidate.pair.match_type == "missing_in_right":
+            candidate.final_diff_type = "解析异常/疑似未匹配"
+        _append_review_reason(candidate, "解析异常或结构标题项，不作为确认合同差异")
+        candidate.need_review = True
+    elif candidate.result_layer == "merged_item":
+        candidate.final_severity = "low" if candidate.final_severity == "high" else candidate.final_severity
+        _append_review_reason(candidate, "系统已归并或重新配对，建议抽查确认匹配关系")
+        candidate.need_review = False
+    elif candidate.result_layer == "review_item":
+        candidate.final_severity = "medium" if candidate.final_severity == "high" else candidate.final_severity
+        if candidate.is_presence_type:
+            if candidate.final_diff_type == "签署/盖章信息需复核":
+                candidate.final_severity = "low"
+            elif candidate.pair.match_type == "extra_in_right":
+                candidate.final_diff_type = "未匹配新增项，需复核"
+            else:
+                candidate.final_diff_type = "未匹配缺失项，需复核"
+        _append_review_reason(candidate, "未进入确认差异清单，需人工复核原文或匹配关系")
+        candidate.need_review = True
+
+
+def _apply_toc_mismatch_fallback(candidate: DiffCandidate, left_map, right_map) -> None:
+    if candidate.final_diff_type not in ("实质变化", "缺失", "新增"):
+        return
+    from pmod.utils.text_utils import is_weak_clause_no
+
+    def _has_meaningful_duplicate_no(clause, all_clauses_map) -> bool:
+        if not clause:
+            return False
+        no = (clause.clause_no or "").strip()
+        if not no:
+            return False
+        if is_weak_clause_no(no):
+            return False
+        count = sum(1 for c in all_clauses_map.values()
+                    if (c.clause_no or "").strip() == no
+                    and c.source_file == clause.source_file)
+        return count > 1
+
+    lc = candidate.lc
+    rc = candidate.rc
+    lc_dup = _has_meaningful_duplicate_no(lc, left_map)
+    rc_dup = _has_meaningful_duplicate_no(rc, right_map)
+    left_short = len((candidate.left_text or "").strip()) < 60
+    right_short = len((candidate.right_text or "").strip()) < 60
+
+    def _is_protected_from_toc_fallback() -> bool:
+        if candidate.extraction_conf < 0.85 or (candidate.match_conf is not None and candidate.match_conf < 0.85):
+            return False
+        l_page = lc.page_start if lc else 0
+        r_page = rc.page_start if rc else 0
+        if abs(l_page - r_page) > 1:
+            return False
+        l_no = (lc.clause_no or "").strip() if lc else ""
+        r_no = (rc.clause_no or "").strip() if rc else ""
+        if l_no != r_no:
+            return False
+        l_role = getattr(lc, 'block_role', None) or ""
+        r_role = getattr(rc, 'block_role', None) or ""
+        if {l_role, r_role} == {"appendix_toc", "appendix_body"}:
+            return False
+        return True
+
+    if (lc_dup or rc_dup) and (left_short or right_short) and not _is_protected_from_toc_fallback():
+        candidate.final_diff_type = "疑似目录错配/签章遮挡导致OCR不完整"
+        candidate.final_severity = "medium" if candidate.final_severity == "high" else candidate.final_severity
+        candidate.final_summary = (
+            "同名条款存在多个候选（可能含目录条目），"
+            "且一侧OCR文本不完整，疑似匹配到目录条目或签章遮挡，需人工核查原件"
+        )
+        if "同名条款存在多个候选" not in " ".join(candidate.review_reasons):
+            candidate.review_reasons.append("同名条款存在多个候选，可能匹配到目录条目")
+        if "扫描件疑似受签章" not in " ".join(candidate.review_reasons):
+            candidate.review_reasons.append("扫描件疑似受签章/公章遮挡，OCR文本不完整，建议核查原件")
+        candidate.need_review = True
+        candidate.result_layer = "review_item"
+
+
+def _finalize_result_layer(candidate: DiffCandidate) -> None:
+    candidate.result_layer = _classify_candidate(candidate)
+    if candidate.key_field_conflict:
+        candidate.result_layer = "confirmed_diff"
+        candidate.final_severity = "high" if _has_high_sensitivity_field(candidate.evidence_items) else "medium"
+    if (
+        candidate.final_diff_type == "系统解析异常/OCR截断"
+        or str(candidate.final_diff_type or "").startswith("系统解析异常/")
+        or str(candidate.final_diff_type or "").startswith("解析异常/")
+    ):
+        candidate.result_layer = "parsing_issue"
+        candidate.final_severity = "low"
+
+
+def _to_diff_result(candidate: DiffCandidate):
+    from pmod.models.schemas import DiffResult
+
+    return DiffResult(
+        diff_id=candidate.diff_id,
+        pair_id=candidate.pair.pair_id,
+        diff_type=candidate.final_diff_type,
+        severity=candidate.final_severity,
+        summary=candidate.final_summary,
+        details=candidate.llm.details,
+        left_text=candidate.left_text,
+        right_text=candidate.right_text,
+        left_pages=candidate.left_pages,
+        right_pages=candidate.right_pages,
+        extraction_confidence=round(candidate.extraction_conf, 4),
+        match_confidence=round(candidate.match_conf, 4) if candidate.match_conf is not None else None,
+        diff_confidence=round(candidate.diff_conf, 4),
+        presence_confidence=round(candidate.presence_conf, 4) if candidate.presence_conf is not None else None,
+        confidence_level=candidate.confidence_level,
+        need_human_review=candidate.need_review,
+        review_reasons=candidate.review_reasons,
+        result_layer=candidate.result_layer,
+    )

@@ -1,0 +1,57 @@
+[
+  {
+    "side": "right",
+    "page": 43,
+    "page_end": 43,
+    "reason": "ocr_failed",
+    "clause_ids": [
+      "right_clause_001"
+    ],
+    "count": 1,
+    "text_preview": "[OCR失败: 空结果]"
+  },
+  {
+    "side": "right",
+    "page": 44,
+    "page_end": 44,
+    "reason": "ocr_failed",
+    "clause_ids": [
+      "right_clause_001"
+    ],
+    "count": 1,
+    "text_preview": "[OCR失败: 空结果]"
+  },
+  {
+    "side": "right",
+    "page": 45,
+    "page_end": 45,
+    "reason": "ocr_failed",
+    "clause_ids": [
+      "right_clause_001"
+    ],
+    "count": 1,
+    "text_preview": "[OCR失败: 空结果]"
+  },
+  {
+    "side": "right",
+    "page": 46,
+    "page_end": 46,
+    "reason": "ocr_failed",
+    "clause_ids": [
+      "right_clause_001"
+    ],
+    "count": 1,
+    "text_preview": "[OCR失败: 空结果]"
+  },
+  {
+    "side": "right",
+    "page": 78,
+    "page_end": 78,
+    "reason": "ocr_failed",
+    "clause_ids": [
+      "right_clause_001"
+    ],
+    "count": 1,
+    "text_preview": "[OCR失败: 空结果]"
+  }
+]

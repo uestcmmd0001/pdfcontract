@@ -10,6 +10,7 @@ from typing import Optional
 from pmod.llm.qwen_client import QwenClient, extract_json_from_text
 from pmod.llm.prompts import OCR_PROMPT_VERSION, OCR_SYSTEM_PROMPT, OCR_USER_PROMPT_TEMPLATE
 from pmod.models.schemas import DocumentBlock
+from pmod.processing.clauses.parse_issue_markers import format_ocr_failure_text
 from pmod.utils.cache import FileCache
 from pmod.utils.text_utils import detect_clause_no, is_noise_line
 
@@ -210,16 +211,17 @@ def _result_to_blocks(result: dict, page_no: int, source_file: str) -> list[Docu
 
     # OCR 失败时生成一个占位 block，保证页面有记录
     if not blocks:
-        error_msg = result.get("error", "OCR返回空结果")
+        error_msg = result.get("error") or ""
         block_id = f"{source_file}_ocr_p{page_no:03d}_failed"
+        failure_text = format_ocr_failure_text(error_msg)
         blocks.append(DocumentBlock(
             block_id=block_id,
             source_file=source_file,
             source_type="pdf_ocr",
             page=page_no,
             type="paragraph",
-            text=f"[OCR失败: {error_msg}]",
-            raw_text=f"[OCR失败: {error_msg}]",
+            text=failure_text,
+            raw_text=failure_text,
             bbox=None,
             bbox_source="estimated",
             confidence=_OCR_FAILED_CONFIDENCE,
