@@ -45,6 +45,9 @@ def merge_results(
     aligned_group_pair_ids = _detect_covered_parent_aligned_groups(
         pairs, left_map, right_map, evidence_map or {}
     )
+    table_fragment_coverages = _detect_orphan_table_fragments_covered_by_opposite_tables(
+        pairs, left_map, right_map, evidence_map or {}
+    )
     llm_map = {r.pair_id: r for r in llm_results}
     diff_results = []
     suppressed_diffs = []
@@ -120,6 +123,21 @@ def merge_results(
                 suppressed_by="covered_parent_text_aligned",
                 reason="一组子条款的拼接文本与对侧父块/合并块归一化后一致，确认是切块粒度差异不是合同差异",
                 details={"group": aligned_group_pair_ids[pair.pair_id]},
+            ))
+            continue
+        if pair.pair_id in table_fragment_coverages:
+            logger.info(f"落单表格碎片被对侧大表覆盖，跳过报告: {pair.pair_id}")
+            suppressed_counter += 1
+            suppressed_diffs.append(_build_suppressed_diff(
+                suppressed_id=f"suppressed_{suppressed_counter:04d}",
+                pair=pair,
+                lc=lc,
+                rc=rc,
+                llm=llm,
+                evidence_items=evidence_items,
+                suppressed_by="table_fragment_covered_by_opposite_table",
+                reason="落单表格碎片的关键行内容已被对侧邻近大表覆盖，确认是表格分页/切块粒度差异，不作为新增或缺失输出",
+                details={"coverage": table_fragment_coverages[pair.pair_id]},
             ))
             continue
 
@@ -475,7 +493,7 @@ def _build_candidate(
         review_reasons.append("LLM 建议人工复核")
 
     need_review = bool(review_reasons) or llm.need_human_review
-    key_field_conflict = _has_key_field_conflict(evidence_items)
+    key_field_conflict = _has_reliable_key_field_conflict(evidence_items, pair, lc, rc)
 
     candidate = DiffCandidate(
         diff_id=diff_id,
@@ -519,6 +537,77 @@ def _classify_candidate(candidate: DiffCandidate) -> str:
     )
 
 
+def _has_reliable_key_field_conflict(evidence_items, pair, lc, rc) -> bool:
+    if not _has_key_field_conflict(evidence_items):
+        return False
+    if not _key_field_conflict_is_only_missing_value(evidence_items):
+        return True
+    return not _pair_looks_like_ocr_missing_value_context(pair, lc, rc)
+
+
+def _key_field_conflict_is_only_missing_value(evidence_items) -> bool:
+    saw_conflict = False
+    for item in evidence_items or []:
+        if not _has_key_field_conflict([item]):
+            continue
+        saw_conflict = True
+        left = _evidence_value(item, "left_value")
+        right = _evidence_value(item, "right_value")
+        if not (_is_missing_value(left) or _is_missing_value(right)):
+            return False
+    return saw_conflict
+
+
+def _pair_looks_like_ocr_missing_value_context(pair, lc, rc) -> bool:
+    if not lc or not rc:
+        return False
+    left_text = (getattr(lc, "text", "") or "").strip()
+    right_text = (getattr(rc, "text", "") or "").strip()
+    if not left_text or not right_text:
+        return False
+    short_clause, long_clause = (lc, rc) if len(left_text) <= len(right_text) else (rc, lc)
+    short_text = (getattr(short_clause, "text", "") or "").strip()
+    long_text = (getattr(long_clause, "text", "") or "").strip()
+    ratio = len(short_text) / max(len(long_text), 1)
+    if not _is_ocr_clause_like(short_clause):
+        return False
+    if ratio >= 0.25:
+        return False
+    role = (getattr(short_clause, "block_role", None) or "").strip()
+    long_role = (getattr(long_clause, "block_role", None) or "").strip()
+    no = (getattr(short_clause, "clause_no", None) or "").strip()
+    text_head = short_text[:120]
+    attachment_like = (
+        role in ("appendix_toc", "appendix_body", "table", "signature")
+        or long_role in ("appendix_body", "table")
+        or no.startswith(("附件", "附表"))
+        or text_head.startswith(("附件", "附表"))
+        or "附件" in text_head
+        or "表" in text_head
+    )
+    return attachment_like
+
+
+def _is_ocr_clause_like(clause) -> bool:
+    source_blocks = list(getattr(clause, "source_blocks", []) or [])
+    cid = getattr(clause, "clause_id", "") or ""
+    source_blocks.append(cid)
+    return any(("_ocr_" in bid) or ("_scl_" in bid) for bid in source_blocks if bid)
+
+
+def _is_missing_value(value: str) -> bool:
+    normalized = str(value or "").strip().lower()
+    return normalized in {"", "（未找到）", "(未找到)", "未找到", "none", "null", "nan"}
+
+
+def _evidence_value(item, name: str) -> str:
+    if hasattr(item, "__dataclass_fields__"):
+        return getattr(item, name, "") or ""
+    if isinstance(item, dict):
+        return item.get(name) or ""
+    return ""
+
+
 def _append_review_reason(candidate: DiffCandidate, reason: str) -> None:
     if reason not in candidate.review_reasons:
         candidate.review_reasons.append(reason)
@@ -541,6 +630,141 @@ def _detect_covered_parent_aligned_groups(pairs, left_map, right_map, evidence_m
         evidence_map=evidence_map or {},
     ))
     return result
+
+
+def _detect_orphan_table_fragments_covered_by_opposite_tables(
+    pairs,
+    left_map,
+    right_map,
+    evidence_map,
+) -> dict[str, dict]:
+    result: dict[str, dict] = {}
+    for pair in pairs:
+        if pair.match_type not in ("extra_in_right", "missing_in_right"):
+            continue
+        if _has_key_field_conflict((evidence_map or {}).get(pair.pair_id, []) or []):
+            continue
+
+        orphan_side = "right" if pair.match_type == "extra_in_right" else "left"
+        orphan_map = right_map if orphan_side == "right" else left_map
+        opposite_map = left_map if orphan_side == "right" else right_map
+        orphan_id = pair.right_clause_id if orphan_side == "right" else pair.left_clause_id
+        orphan_clause = orphan_map.get(orphan_id or "")
+        if not _is_orphan_table_fragment(orphan_clause):
+            continue
+
+        coverage = _find_opposite_table_coverage(orphan_clause, opposite_map)
+        if coverage:
+            result[pair.pair_id] = {
+                "orphan_side": orphan_side,
+                "orphan_clause_id": orphan_id,
+                **coverage,
+            }
+    return result
+
+
+def _is_orphan_table_fragment(clause) -> bool:
+    if not clause:
+        return False
+    role = (getattr(clause, "block_role", None) or "").strip()
+    text = (getattr(clause, "text", "") or "").strip()
+    if len(text) < 120:
+        return False
+    if role == "table":
+        return True
+    header_hits = sum(1 for marker in ("序号", "类别", "检查项目", "问题描述", "罚款金额", "备注") if marker in text[:200])
+    return header_hits >= 3
+
+
+def _find_opposite_table_coverage(orphan_clause, opposite_map) -> dict | None:
+    orphan_text = getattr(orphan_clause, "text", "") or ""
+    orphan_anchors = _table_fragment_anchors(orphan_text)
+    if len(orphan_anchors) < 12:
+        return None
+
+    best: dict | None = None
+    orphan_page = getattr(orphan_clause, "page_start", 0) or 0
+    for candidate in opposite_map.values():
+        if not _is_large_table_like_clause(candidate):
+            continue
+        cand_text = getattr(candidate, "text", "") or ""
+        cand_norm = _compact_for_table_anchor(cand_text)
+        if not cand_norm:
+            continue
+        hits = sum(1 for anchor in orphan_anchors if anchor in cand_norm)
+        denominator = min(len(orphan_anchors), 80)
+        coverage_ratio = hits / max(denominator, 1)
+        if hits < 16 or coverage_ratio < 0.55:
+            continue
+        cand_start = getattr(candidate, "page_start", None)
+        cand_end = getattr(candidate, "page_end", None)
+        page_distance = _page_distance(orphan_page, cand_start, cand_end)
+        score = (coverage_ratio, hits, -page_distance)
+        if not best or score > best["score"]:
+            best = {
+                "score": score,
+                "opposite_clause_id": getattr(candidate, "clause_id", None),
+                "opposite_clause_no": getattr(candidate, "clause_no", None),
+                "opposite_pages": _clause_pages(candidate),
+                "opposite_block_role": getattr(candidate, "block_role", None),
+                "anchor_count": len(orphan_anchors),
+                "matched_anchor_count": hits,
+                "coverage_ratio": round(coverage_ratio, 4),
+                "page_distance": page_distance,
+                "sample_anchors": orphan_anchors[:12],
+            }
+    if not best:
+        return None
+    best.pop("score", None)
+    return best
+
+
+def _is_large_table_like_clause(clause) -> bool:
+    if not clause:
+        return False
+    role = (getattr(clause, "block_role", None) or "").strip()
+    text = (getattr(clause, "text", "") or "").strip()
+    if len(text) < 500:
+        return False
+    if role == "table":
+        return True
+    table_markers = sum(1 for marker in ("序号", "类别", "检查项目", "问题描述", "罚款金额", "工程量清单") if marker in text[:800])
+    return table_markers >= 3
+
+
+def _table_fragment_anchors(text: str) -> list[str]:
+    text = re.sub(r"\[[^\]]*OCR表格[^\]]*\]", " ", text or "")
+    raw_values = []
+    raw_values.extend(re.findall(r"\d+(?:-\d+)?(?:\.\d+)?(?:元|人/次|次|%|公里|口|U|寸)?", text))
+    raw_values.extend(re.findall(r"[\u4e00-\u9fffA-Za-z0-9\-]{4,}", text))
+    stopwords = {
+        "序号", "类别", "检查项目", "问题描述", "罚款金额", "备注",
+        "工程量清单", "OCR表格", "table", "附件",
+    }
+    anchors: list[str] = []
+    seen = set()
+    for value in raw_values:
+        anchor = _compact_for_table_anchor(value)
+        if len(anchor) < 3 or anchor in stopwords or anchor in seen:
+            continue
+        seen.add(anchor)
+        anchors.append(anchor)
+    return anchors
+
+
+def _compact_for_table_anchor(text: str) -> str:
+    from pmod.utils.text_utils import normalize_for_compare
+
+    return re.sub(r"\s+", "", normalize_for_compare(text or ""))
+
+
+def _page_distance(page: int, start: int | None, end: int | None) -> int:
+    if not page or not start:
+        return 999
+    end = end or start
+    if start <= page <= end:
+        return 0
+    return min(abs(page - start), abs(page - end))
 
 
 def _detect_covered_parent_aligned_groups_for_side(

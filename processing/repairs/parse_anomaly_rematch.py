@@ -37,6 +37,7 @@ _ATTACHMENT_PREFIXES = ("附件", "附表")
 _HIGH_SENSITIVITY_FIELDS = {
     "amount", "date", "percentage", "contract_no", "party", "period", "rate"
 }
+_MISSING_MARKERS = {"", "（未找到）", "(未找到)", "未找到", "none", "null", "nan"}
 
 
 @dataclass
@@ -270,6 +271,8 @@ def _has_high_sensitivity_field_conflict(evidence_items: list) -> bool:
             continue
         left_value = _evidence_value(item, "left_value")
         right_value = _evidence_value(item, "right_value")
+        if _is_missing_value(left_value) or _is_missing_value(right_value):
+            continue
         if left_value and right_value and left_value != right_value:
             return True
     return False
@@ -289,6 +292,11 @@ def _evidence_value(item, name: str) -> str:
     if isinstance(item, dict):
         return item.get(name) or ""
     return ""
+
+
+def _is_missing_value(value: str) -> bool:
+    normalized = str(value or "").strip().lower()
+    return normalized in _MISSING_MARKERS
 
 
 def _nearby_failure_pages(

@@ -43,6 +43,7 @@ logger = logging.getLogger("pdf_compare")
 _STRUCTURED_CONFIDENCE = 0.85
 _FALLBACK_CONFIDENCE = 0.75
 _FAILED_CONFIDENCE = 0.10
+_TABLE_ROWS_MERGE_VERSION = "table_rows_v1"
 
 
 # ── 单页结构化 OCR ────────────────────────────────────────────────────────────
@@ -70,7 +71,12 @@ def structured_ocr_single_page(
     cached = cache.get(cache_key)
     if cached is not None:
         logger.debug(f"结构化OCR 缓存命中: page {page_no}")
-        return cached.get("clauses"), cached.get("mode", "structured")
+        clauses = cached.get("clauses") or []
+        tables = cached.get("tables")
+        if tables is None:
+            tables = _load_cached_structured_tables(ocr_dir, page_no)
+        clauses = _merge_tables_into_structured_clauses(clauses, tables or [])
+        return clauses, cached.get("mode", "structured")
 
     prompt = STRUCTURED_CLAUSE_OCR_USER_PROMPT_TEMPLATE.format(page_no=page_no)
 
@@ -108,6 +114,7 @@ def structured_ocr_single_page(
         return None, "fallback_json_error"
 
     clauses = parsed.get("clauses", [])
+    tables = parsed.get("tables", [])
 
     # 校验：clauses 为空
     if not clauses:
@@ -126,14 +133,107 @@ def structured_ocr_single_page(
         return None, "fallback_abnormal"
 
     # 保存结构化结果
-    result = {"page": page_no, "clauses": clauses, "mode": "structured",
-              "tables": parsed.get("tables", [])}
+    clauses = _merge_tables_into_structured_clauses(clauses, tables)
+    result = {
+        "page": page_no,
+        "clauses": clauses,
+        "mode": "structured",
+        "tables": tables,
+        "table_rows_merge_version": _TABLE_ROWS_MERGE_VERSION,
+    }
     (ocr_dir / f"page_{page_no:03d}_structured.json").write_text(
         json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    cache.set(cache_key, {"clauses": clauses, "mode": "structured"})
+    cache.set(cache_key, {
+        "clauses": clauses,
+        "tables": tables,
+        "mode": "structured",
+        "table_rows_merge_version": _TABLE_ROWS_MERGE_VERSION,
+    })
     logger.info(f"结构化OCR 完成: page {page_no}, clauses={len(valid)}")
     return clauses, "structured"
+
+
+def _load_cached_structured_tables(ocr_dir: Path, page_no: int) -> list:
+    """旧缓存只存 clauses；从旁路结构化 JSON 补取 tables，避免整页重 OCR。"""
+    path = ocr_dir / f"page_{page_no:03d}_structured.json"
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    tables = data.get("tables")
+    return tables if isinstance(tables, list) else []
+
+
+def _merge_tables_into_structured_clauses(clauses: list[dict], tables: list) -> list[dict]:
+    """把结构化 OCR 单独输出的表格行并入同页最合适的条款文本。"""
+    if not clauses or not tables:
+        return clauses or []
+
+    table_chunks = _serialize_tables(tables)
+    if not table_chunks:
+        return clauses
+
+    merged = [dict(c) for c in clauses]
+    target_idx = _find_table_merge_target_clause(merged)
+    if target_idx is None:
+        return merged
+
+    existing = str(merged[target_idx].get("text") or "").strip()
+    existing_compact = _compact_text(existing)
+    additions = [
+        chunk for chunk in table_chunks
+        if _compact_text(chunk) and _compact_text(chunk) not in existing_compact
+    ]
+    if not additions:
+        return merged
+
+    merged[target_idx]["text"] = "\n".join(part for part in [existing, *additions] if part).strip()
+    if not merged[target_idx].get("type"):
+        merged[target_idx]["type"] = "table"
+    return merged
+
+
+def _find_table_merge_target_clause(clauses: list[dict]) -> int | None:
+    for idx in range(len(clauses) - 1, -1, -1):
+        c = clauses[idx]
+        ctype = str(c.get("type") or "").lower()
+        no = str(c.get("clause_no") or "")
+        title = str(c.get("title") or "")
+        text = str(c.get("text") or "")
+        probe = f"{no}\n{title}\n{text[:120]}"
+        if ctype in ("table", "appendix"):
+            return idx
+        if any(marker in probe for marker in ("附件", "附表", "表", "清单", "处罚标准", "工程量")):
+            return idx
+    return len(clauses) - 1 if clauses else None
+
+
+def _serialize_tables(tables: list) -> list[str]:
+    chunks: list[str] = []
+    for t_idx, table in enumerate(tables or [], start=1):
+        rows = table.get("rows") if isinstance(table, dict) else None
+        if not isinstance(rows, list):
+            continue
+        serialized_rows = []
+        for row in rows:
+            if not isinstance(row, list):
+                row = [row]
+            cells = [str(cell).strip() for cell in row if str(cell).strip()]
+            if cells:
+                serialized_rows.append(" | ".join(cells))
+        if not serialized_rows:
+            continue
+        table_id = table.get("table_id") if isinstance(table, dict) else None
+        label = str(table_id or f"table_{t_idx}")
+        chunks.append("[OCR表格: " + label + "]\n" + "\n".join(serialized_rows))
+    return chunks
+
+
+def _compact_text(text: str) -> str:
+    return re.sub(r"\s+", "", text or "")
 
 
 def _validate_and_split_clause(
@@ -369,6 +469,30 @@ def _fallback_blocks_to_clauses(
             page=page_no, type=btype, text=text, raw_text=text,
             bbox=None, bbox_source="ocr",
             confidence=conf, text_quality="ocr_failed" if has_error else "good",
+        ))
+
+    for t_idx, table in enumerate(result.get("tables", []) or []):
+        rows = table.get("rows") if isinstance(table, dict) else None
+        if not isinstance(rows, list):
+            continue
+        row_lines = []
+        for row in rows:
+            if not isinstance(row, list):
+                row = [row]
+            cells = [str(cell).strip() for cell in row if str(cell).strip()]
+            if cells:
+                row_lines.append(" | ".join(cells))
+        if not row_lines:
+            continue
+        block_id = f"{source_file}_ocr_p{page_no:03d}_t{t_idx:03d}"
+        block_idx += 1
+        text = "\n".join(row_lines)
+        blocks.append(DocumentBlock(
+            block_id=block_id, source_file=source_file, source_type="pdf_ocr",
+            page=page_no, type="table", text=text, raw_text=text,
+            bbox=None, bbox_source="ocr",
+            confidence=_FAILED_CONFIDENCE if has_error else _FALLBACK_CONFIDENCE,
+            text_quality="ocr_failed" if has_error else "good",
         ))
 
     if not blocks:

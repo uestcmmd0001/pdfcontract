@@ -26,6 +26,7 @@ from pmod.processing.repairs.parse_anomaly_rematch import (
     REMATCH_STATUS_UNRESOLVED,
     run_parse_anomaly_rematch,
 )
+from pmod.parsers.ocr_clause_qwen_vl import _merge_tables_into_structured_clauses
 from pmod.processing.results.assembler import merge_results
 
 
@@ -557,6 +558,132 @@ class RefactorSmokeTest(unittest.TestCase):
         self.assertEqual(suppressed, [])
         self.assertEqual(len(results), 3)
 
+    def test_orphan_table_fragment_covered_by_opposite_table_is_suppressed(self):
+        left_table = self._clause(
+            "left_table_539",
+            "left",
+            (
+                "43.本安全生产管理协议书作为合同附件。\n"
+                "序号 类别 检查项目 问题描述 罚款金额 备注\n"
+                "66 基坑工程 临电系统 临电系统未采用三级配电两级漏电保护系统 1000\n"
+                "67 配电箱开关箱 开关箱末级无漏电保护器 1000\n"
+                "68 坑壁开挖 深基坑开挖设置安全边坡不符合施工方案要求 5000\n"
+                "69 深基坑支护不符合施工方案 5000\n"
+                "70 深基坑土方超挖且支护不及时 2000\n"
+                "71 过程管控 基坑周围堆放影响基坑安全的荷载 1000\n"
+                "72 未按规定进行基坑支护变形监测 1000\n"
+                "73 未按规定对毗邻建筑物和重要管线道路进行沉降观测 1000\n"
+                "74 未采取专项防护措施 1000\n"
+                "75 支护设施已产生局部变形且未采取有效措施 1000\n"
+                "76 模板工程 过程管控 模板搭设未按照方案施工 5000\n"
+                "77 基础承载力不满足施工方案要求 1000\n"
+                "78 未按规范要求设置水平剪刀撑 1000\n"
+                "79 支架高宽比超过规范要求 1000\n"
+                "80 浇筑混凝土未按方案施工 1000\n"
+                "81 模板支撑体系未提供产品合格证及质量检验报告 1000\n"
+                "82 模板支撑体系未进行验收就投入使用 1000\n"
+                "83 支架拆除前未确认混凝土强度达到设计要求 1000\n"
+                "84 高处作业 过程管控 未使用双钩安全带 1000\n"
+                "85 高处作业时作业人员未正确穿戴安全带 1000\n"
+            ),
+            clause_no="43",
+            page=41,
+        )
+        left_table.block_role = "table"
+        left_table.page_end = 47
+        right_fragment = self._clause(
+            "right_table_fragment",
+            "right",
+            (
+                "序号 | 类别 | 检查项目 | 问题描述 | 罚款金额（元） | 备注\n"
+                "66 | 基坑工程 | 临电系统 | 临电系统未采用三级配电两级漏电保护系统 | 1000\n"
+                "67 | 配电箱开关箱 | 开关箱末级无漏电保护器 | 1000\n"
+                "68 | 坑壁开挖 | 深基坑开挖设置安全边坡不符合施工方案要求 | 5000\n"
+                "69 | 深基坑支护不符合施工方案 | 5000\n"
+                "70 | 深基坑土方超挖且支护不及时 | 2000\n"
+                "71 | 过程管控 | 基坑周围堆放影响基坑安全的荷载 | 1000\n"
+                "72 | 未按规定进行基坑支护变形监测 | 1000\n"
+                "73 | 未按规定对毗邻建筑物和重要管线道路进行沉降观测 | 1000\n"
+                "76 | 模板工程 | 过程管控 | 模板搭设未按照方案施工 | 5000\n"
+                "84 | 高处作业 | 过程管控 | 未使用双钩安全带 | 1000\n"
+            ),
+            clause_no=None,
+            page=44,
+        )
+        right_fragment.block_role = "table"
+        pair = MatchedPair(
+            "pair_table_fragment",
+            None,
+            right_fragment.clause_id,
+            "extra_in_right",
+            0.0,
+            0.0,
+            True,
+        )
+
+        results, suppressed = merge_results(
+            [pair],
+            {left_table.clause_id: left_table},
+            {right_fragment.clause_id: right_fragment},
+            [self._llm(pair.pair_id, diff_type="新增", summary="右侧新增表格碎片")],
+            ext_thr=0.75,
+            match_thr=0.75,
+            diff_thr=0.70,
+            include_suppressed=True,
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(suppressed), 1)
+        self.assertEqual(suppressed[0].suppressed_by, "table_fragment_covered_by_opposite_table")
+        self.assertEqual(suppressed[0].details["coverage"]["opposite_clause_id"], left_table.clause_id)
+
+    def test_orphan_table_fragment_not_suppressed_without_anchor_coverage(self):
+        left_table = self._clause(
+            "left_other_table",
+            "left",
+            "43.安全考核表\n序号 类别 检查项目 问题描述 罚款金额\n1 安全管理 未配备安全员 10000\n2 未建立责任制 1000\n" * 8,
+            clause_no="43",
+            page=41,
+        )
+        left_table.block_role = "table"
+        right_fragment = self._clause(
+            "right_quantity_fragment",
+            "right",
+            (
+                "序号 | 子系统 | 项目名称 | 规格型号 | 单位 | 数量 | 综合单价 | 合价\n"
+                "117 | 安防监控 | 交换机 | 海康威视 | 10口 | 千兆 | POE供电 | 个 | 1 | 650 | 650\n"
+                "118 | 安防监控 | 交换机 | 海康威视 | 18口 | 千兆 | POE供电 | 个 | 1 | 1350 | 1350\n"
+                "119 | 安防监控 | 交换机 | 海康威视 | 26口 | 千兆 | POE供电 | 个 | 1 | 1680 | 1680\n"
+                "120 | 安防监控 | 光纤收发器 | 海康威视 | 单模 | 千兆 | 对 | 1 | 350 | 350\n"
+            ),
+            clause_no=None,
+            page=74,
+        )
+        right_fragment.block_role = "table"
+        pair = MatchedPair(
+            "pair_quantity_fragment",
+            None,
+            right_fragment.clause_id,
+            "extra_in_right",
+            0.0,
+            0.0,
+            True,
+        )
+
+        results, suppressed = merge_results(
+            [pair],
+            {left_table.clause_id: left_table},
+            {right_fragment.clause_id: right_fragment},
+            [self._llm(pair.pair_id, diff_type="新增", summary="右侧新增工程量清单")],
+            ext_thr=0.75,
+            match_thr=0.75,
+            diff_thr=0.70,
+            include_suppressed=True,
+        )
+
+        self.assertEqual(suppressed, [])
+        self.assertEqual(len(results), 1)
+
     def test_evidence_subset_detector_is_side_agnostic_and_ignores_large_attachment_party_gap(self):
         left = self._clause("left_001", "left", "支付比例为97%、3%")
         right = self._clause("right_scl_001", "right", "支付比例为97%、3%、0.1%")
@@ -974,6 +1101,106 @@ class RefactorSmokeTest(unittest.TestCase):
         self.assertTrue(diff_results[0].need_human_review)
         # 不应进 suppressed（unresolved 不是 verified_same）
         self.assertEqual(suppressed, [])
+
+    def test_structured_ocr_table_rows_merge_into_attachment_clause(self):
+        clauses = [
+            {
+                "clause_no": "附件1-1",
+                "title": "违规行为处罚标准",
+                "text": "附件1-1：违规行为处罚标准",
+                "type": "appendix",
+                "confidence": 0.9,
+            }
+        ]
+        tables = [
+            {
+                "table_id": "table_1",
+                "rows": [
+                    ["序号", "违规行为", "违约金金额人民币"],
+                    ["1", "承包人维修人员未佩戴出入证", "50/人/次"],
+                    ["8", "维修区域随地大小便", "2000-5000/人/次"],
+                ],
+            }
+        ]
+
+        merged = _merge_tables_into_structured_clauses(clauses, tables)
+
+        self.assertEqual(len(merged), 1)
+        self.assertIn("附件1-1：违规行为处罚标准", merged[0]["text"])
+        self.assertIn("[OCR表格: table_1]", merged[0]["text"])
+        self.assertIn("承包人维修人员未佩戴出入证", merged[0]["text"])
+        self.assertIn("2000-5000/人/次", merged[0]["text"])
+
+    def test_key_field_missing_marker_is_downgraded_only_for_ocr_short_context(self):
+        left = self._attachment_clause(
+            "left_001",
+            "left",
+            "附件1-1：违规行为处罚标准\n发包人：甲公司\n承包人：乙公司\n" + "处罚明细" * 60,
+            block_role="appendix_body",
+        )
+        right = self._attachment_clause(
+            "right_scl_001",
+            "right",
+            "附件1-1：违规行为处罚标准",
+            block_role="appendix_body",
+            is_ocr=True,
+        )
+        pair = MatchedPair(
+            pair_id="pair_missing_marker",
+            left_clause_id=left.clause_id,
+            right_clause_id=right.clause_id,
+            match_type="low_confidence",
+            match_score=0.72,
+            match_confidence=0.75,
+        )
+
+        results = merge_results(
+            [pair],
+            {left.clause_id: left},
+            {right.clause_id: right},
+            [self._llm(pair.pair_id, diff_type="实质变化", severity="high")],
+            ext_thr=0.75,
+            match_thr=0.75,
+            diff_thr=0.70,
+            evidence_map={
+                pair.pair_id: [
+                    {"field": "party", "left_value": "发包人：甲公司", "right_value": "（未找到）"}
+                ]
+            },
+        )
+
+        self.assertNotEqual(results[0].result_layer, "confirmed_diff")
+        self.assertFalse(results[0].diff_type.startswith("关键字段变化/"))
+
+    def test_key_field_missing_marker_still_conflicts_for_non_ocr_form_fill(self):
+        left = self._clause("left_001", "left", "合同编号：\n签约日期：2025年12月")
+        right = self._clause("right_001", "right", "合同编号：012025107\n签约日期：2025年12月29日")
+        pair = MatchedPair(
+            pair_id="pair_form_fill",
+            left_clause_id=left.clause_id,
+            right_clause_id=right.clause_id,
+            match_type="clause_no",
+            match_score=0.95,
+            match_confidence=0.95,
+        )
+
+        results = merge_results(
+            [pair],
+            {left.clause_id: left},
+            {right.clause_id: right},
+            [self._llm(pair.pair_id, diff_type="实质变化", severity="high")],
+            ext_thr=0.75,
+            match_thr=0.75,
+            diff_thr=0.70,
+            evidence_map={
+                pair.pair_id: [
+                    {"field": "contract_no", "left_value": "（未找到）", "right_value": "012025107"}
+                ]
+            },
+        )
+
+        self.assertEqual(results[0].result_layer, "confirmed_diff")
+        self.assertTrue(results[0].diff_type.startswith("关键字段变化/"))
 
 
 if __name__ == "__main__":
