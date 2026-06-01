@@ -22,6 +22,10 @@ from pmod.processing.repairs.evidence_subset_repairer import (
     _detect_candidates as _detect_evidence_subset_candidates,
     _field_consistency as _evidence_subset_field_consistency,
 )
+from pmod.processing.repairs.parse_anomaly_rematch import (
+    REMATCH_STATUS_UNRESOLVED,
+    run_parse_anomaly_rematch,
+)
 from pmod.processing.results.assembler import merge_results
 
 
@@ -812,6 +816,164 @@ class RefactorSmokeTest(unittest.TestCase):
             [{"left_clause_id": left.clause_id, "reason": "real_resolution"}],
         )
         self.assertEqual(data["weak_context_diagnostics"]["candidate_weak_context_checked_count"], 1)
+
+    def _attachment_clause(
+        self,
+        clause_id: str,
+        source_file: str,
+        text: str,
+        *,
+        clause_no: str = "附件1",
+        page: int = 34,
+        block_role: str = "appendix_body",
+        is_ocr: bool = False,
+    ) -> ClauseBlock:
+        source_blocks = [f"{source_file}_ocr_p{page:03d}_001"] if is_ocr else [
+            f"{source_file}_p{page:03d}_b0001"
+        ]
+        return ClauseBlock(
+            clause_id=clause_id,
+            source_file=source_file,
+            clause_no=clause_no,
+            title=text[:20],
+            text=text,
+            source_blocks=source_blocks,
+            page_start=page,
+            page_end=page,
+            bbox_list=[],
+            confidence=0.9,
+            block_role=block_role,
+        )
+
+    def test_parse_anomaly_rematch_detects_attachment_title_only(self):
+        long_text = "附件1-1:违规行为处罚标准\n" + "1 承包人维修人员出入园区须佩戴..." * 10
+        long_clause = self._attachment_clause("left_001", "left", long_text)
+        short_clause = self._attachment_clause(
+            "right_scl_001", "right",
+            "附件1-1：违规行为处罚标准\n发包人：xxx（盖章）\n承包人：yyy（盖章）",
+            is_ocr=True,
+        )
+        pair = MatchedPair(
+            pair_id="pair_attach",
+            left_clause_id=long_clause.clause_id,
+            right_clause_id=short_clause.clause_id,
+            match_type="covered_by_parent",
+            match_score=0.85,
+            match_confidence=0.85,
+        )
+
+        results = run_parse_anomaly_rematch(
+            [pair],
+            {long_clause.clause_id: long_clause},
+            {short_clause.clause_id: short_clause},
+        )
+
+        self.assertIn("pair_attach", results)
+        self.assertEqual(results["pair_attach"].rematch_status, REMATCH_STATUS_UNRESOLVED)
+        self.assertEqual(results["pair_attach"].category, "attachment_title_only")
+        self.assertEqual(results["pair_attach"].short_side, "right")
+
+    def test_parse_anomaly_rematch_skips_when_short_side_is_not_ocr(self):
+        long_text = "附件1-1:违规行为处罚标准\n" + "正文内容" * 100
+        long_clause = self._attachment_clause("left_001", "left", long_text)
+        short_clause = self._attachment_clause(
+            "right_001", "right",
+            "附件1-1:违规行为处罚标准 发包人盖章 承包人盖章",
+            is_ocr=False,  # not OCR
+        )
+        pair = MatchedPair(
+            pair_id="pair_text_short",
+            left_clause_id=long_clause.clause_id,
+            right_clause_id=short_clause.clause_id,
+            match_type="covered_by_parent",
+            match_score=0.85,
+            match_confidence=0.85,
+        )
+
+        results = run_parse_anomaly_rematch(
+            [pair],
+            {long_clause.clause_id: long_clause},
+            {short_clause.clause_id: short_clause},
+        )
+
+        self.assertNotIn("pair_text_short", results)
+
+    def test_parse_anomaly_rematch_protects_key_field_conflict(self):
+        long_text = "附件 包含金额 100 元和日期 2025-01-01 等约定" * 30
+        long_clause = self._attachment_clause("left_001", "left", long_text)
+        short_clause = self._attachment_clause(
+            "right_scl_001", "right",
+            "附件1-1：处罚标准 发包人盖章 承包人盖章",
+            is_ocr=True,
+        )
+        pair = MatchedPair(
+            pair_id="pair_keyfield",
+            left_clause_id=long_clause.clause_id,
+            right_clause_id=short_clause.clause_id,
+            match_type="covered_by_parent",
+            match_score=0.85,
+            match_confidence=0.85,
+        )
+        evidence_map = {
+            "pair_keyfield": [
+                {"field": "amount", "left_value": "100元", "right_value": "200元"}
+            ]
+        }
+
+        results = run_parse_anomaly_rematch(
+            [pair],
+            {long_clause.clause_id: long_clause},
+            {short_clause.clause_id: short_clause},
+            evidence_map=evidence_map,
+        )
+
+        # key_field_conflict 保护：不进 rematch
+        self.assertNotIn("pair_keyfield", results)
+
+    def test_parse_anomaly_rematch_unresolved_yields_parsing_issue_diff(self):
+        long_text = "附件1-1:违规处罚标准\n" + "明细行" * 100
+        long_clause = self._attachment_clause("left_001", "left", long_text)
+        short_clause = self._attachment_clause(
+            "right_scl_001", "right",
+            "附件1-1：违规处罚标准 发包人：xxx（盖章）",
+            is_ocr=True,
+        )
+        pair = MatchedPair(
+            pair_id="pair_unresolved",
+            left_clause_id=long_clause.clause_id,
+            right_clause_id=short_clause.clause_id,
+            match_type="covered_by_parent",
+            match_score=0.85,
+            match_confidence=0.85,
+        )
+
+        rematch_results = run_parse_anomaly_rematch(
+            [pair],
+            {long_clause.clause_id: long_clause},
+            {short_clause.clause_id: short_clause},
+        )
+        self.assertIn("pair_unresolved", rematch_results)
+
+        diff_results, suppressed = merge_results(
+            [pair],
+            {long_clause.clause_id: long_clause},
+            {short_clause.clause_id: short_clause},
+            [self._llm(pair.pair_id, diff_type="新增")],
+            ext_thr=0.75,
+            match_thr=0.75,
+            diff_thr=0.70,
+            parse_anomaly_rematch_results=rematch_results,
+            include_suppressed=True,
+        )
+
+        # unresolved 进主报告但 layer = parsing_issue
+        self.assertEqual(len(diff_results), 1)
+        self.assertEqual(diff_results[0].result_layer, "parsing_issue")
+        self.assertEqual(diff_results[0].diff_type, "解析异常/附件OCR大段漏识")
+        self.assertEqual(diff_results[0].severity, "low")
+        self.assertTrue(diff_results[0].need_human_review)
+        # 不应进 suppressed（unresolved 不是 verified_same）
+        self.assertEqual(suppressed, [])
 
 
 if __name__ == "__main__":
