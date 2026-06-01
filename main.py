@@ -231,6 +231,35 @@ def main():
     }
     save_intermediate(run_dir, "evidence.json", evidence_serializable)
 
+    # ── 步骤 6.4：解析异常再匹配（rematch Step 1） ───────────────
+    # 在 truncation/orphan/evidence_subset 三条 repairer 之前先识别最明确的
+    # 解析异常类（目前仅覆盖附件/表格 OCR 大段漏识），让下游直接拿 parsing_issue
+    # 类标签，避免这些条目进入 confirmed_diff/merged_item 噪音区。
+    from pmod.processing.repairs.parse_anomaly_rematch import (
+        run_parse_anomaly_rematch,
+        rematch_results_to_dict,
+    )
+    parse_anomaly_rematch_results = run_parse_anomaly_rematch(
+        pairs=pairs,
+        left_map=left_map,
+        right_map=right_map,
+        evidence_map=evidence_map,
+        parse_issues=_parse_issues,
+    )
+    save_intermediate(
+        run_dir,
+        "parse_anomaly_rematch.json",
+        rematch_results_to_dict(parse_anomaly_rematch_results),
+    )
+    if parse_anomaly_rematch_results:
+        from collections import Counter
+        cat_counts = Counter(
+            r.category for r in parse_anomaly_rematch_results.values()
+        )
+        logger.info(
+            f"解析异常再匹配: {len(parse_anomaly_rematch_results)} 对，分类={dict(cat_counts)}"
+        )
+
     # ── 步骤 6.5：OCR 截断疑似检测 ────────────────────────────────
     from pmod.processing.repairs.truncation_detector import detect_truncations
 
@@ -401,6 +430,7 @@ def main():
         truncation_repairs=truncation_repairs,
         orphan_presence_repairs=orphan_presence_repairs,
         evidence_subset_repairs=evidence_subset_repairs,
+        parse_anomaly_rematch_results=parse_anomaly_rematch_results,
         evidence_map=evidence_map,
         include_suppressed=True,
     )

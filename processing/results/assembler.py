@@ -38,6 +38,7 @@ def merge_results(
     truncation_repairs=None,
     orphan_presence_repairs=None,
     evidence_subset_repairs=None,
+    parse_anomaly_rematch_results=None,
     evidence_map=None,
     include_suppressed: bool = False,
 ):
@@ -50,6 +51,7 @@ def merge_results(
     diff_counter = 0
     suppressed_counter = 0
     parent_cover_groups = _detect_parent_group_cover_pairs(pairs, left_map, right_map)
+    rematch_results = parse_anomaly_rematch_results or {}
 
     for pair in pairs:
         llm = llm_map.get(pair.pair_id)
@@ -121,6 +123,25 @@ def merge_results(
             ))
             continue
 
+        rematch_result = rematch_results.get(pair.pair_id)
+        if rematch_result is not None:
+            handled = _handle_rematch_result(
+                rematch_result=rematch_result,
+                pair=pair,
+                lc=lc,
+                rc=rc,
+                llm=llm,
+                evidence_items=evidence_items,
+                diff_counter=diff_counter,
+                suppressed_counter=suppressed_counter,
+                diff_results=diff_results,
+                suppressed_diffs=suppressed_diffs,
+            )
+            if handled.get("consumed"):
+                diff_counter = handled["diff_counter"]
+                suppressed_counter = handled["suppressed_counter"]
+                continue
+
         candidate = _build_candidate(
             diff_id=f"diff_{diff_counter + 1:04d}",
             pair=pair,
@@ -175,6 +196,118 @@ def _should_skip_llm_result(llm) -> bool:
     if not llm or not llm.is_different:
         return True
     return llm.diff_type in ("无差异", "未调用LLM", "未调用LLM（干跑）")
+
+
+def _handle_rematch_result(
+    *,
+    rematch_result,
+    pair,
+    lc,
+    rc,
+    llm,
+    evidence_items,
+    diff_counter: int,
+    suppressed_counter: int,
+    diff_results: list,
+    suppressed_diffs: list,
+) -> dict:
+    """根据 parse_anomaly_rematch 的状态决定 pair 走向。
+
+    - verified_same_parse_anomaly: 进 suppressed_diffs，跳过主流程
+    - unresolved_parse_anomaly:    直接产 parsing_issue 类 DiffResult，跳过 _build_candidate
+    - 其他状态:                    暂不处理，让主流程继续
+
+    返回 dict(consumed=bool, diff_counter=int, suppressed_counter=int)。
+    """
+    from pmod.processing.repairs.parse_anomaly_rematch import (
+        REMATCH_STATUS_VERIFIED_SAME,
+        REMATCH_STATUS_UNRESOLVED,
+        get_rematch_status,
+    )
+    from pmod.models.schemas import DiffResult
+
+    status = get_rematch_status(rematch_result)
+    if status == REMATCH_STATUS_VERIFIED_SAME:
+        suppressed_counter += 1
+        suppressed_diffs.append(_build_suppressed_diff(
+            suppressed_id=f"suppressed_{suppressed_counter:04d}",
+            pair=pair,
+            lc=lc,
+            rc=rc,
+            llm=llm,
+            evidence_items=evidence_items,
+            suppressed_by="parse_anomaly_rematch_verified",
+            reason=_rematch_field(rematch_result, "reason") or "解析异常再匹配阶段判定为同段一致",
+            details={"rematch": _plain(rematch_result)},
+        ))
+        return {"consumed": True, "diff_counter": diff_counter, "suppressed_counter": suppressed_counter}
+
+    if status == REMATCH_STATUS_UNRESOLVED:
+        diff_counter += 1
+        category = _rematch_field(rematch_result, "category")
+        reason = _rematch_field(rematch_result, "reason")
+        nearby_pages = _rematch_field(rematch_result, "nearby_failure_pages") or []
+        short_side = _rematch_field(rematch_result, "short_side")
+        short_len = _rematch_field(rematch_result, "short_length") or 0
+        long_len = _rematch_field(rematch_result, "long_length") or 0
+
+        review_reasons = [
+            "解析异常再匹配阶段判定为附件/表格 OCR 大段漏识，未纳入合同差异判断",
+        ]
+        if nearby_pages:
+            page_text = "、".join(str(p) for p in nearby_pages)
+            review_reasons.append(
+                f"短侧附近第{page_text}页存在 OCR 失败页，进一步支持解析异常判断"
+            )
+
+        diff_type_label = {
+            "attachment_title_only": "解析异常/附件OCR大段漏识",
+        }.get(category or "", "解析异常/OCR大段漏识")
+
+        left_text = lc.text if lc else ""
+        right_text = rc.text if rc else ""
+        left_pages = list(range(lc.page_start, lc.page_end + 1)) if lc else []
+        right_pages = list(range(rc.page_start, rc.page_end + 1)) if rc else []
+
+        diff_results.append(DiffResult(
+            diff_id=f"diff_{diff_counter:04d}",
+            pair_id=pair.pair_id,
+            diff_type=diff_type_label,
+            severity="low",
+            summary=reason or "解析异常再匹配阶段判定为附件/表格 OCR 大段漏识。",
+            details=[{
+                "rematch_status": REMATCH_STATUS_UNRESOLVED,
+                "category": category,
+                "short_side": short_side,
+                "short_length": short_len,
+                "long_length": long_len,
+                "nearby_failure_pages": list(nearby_pages),
+            }],
+            left_text=left_text,
+            right_text=right_text,
+            left_pages=left_pages,
+            right_pages=right_pages,
+            extraction_confidence=0.0,
+            match_confidence=None,
+            diff_confidence=0.0,
+            presence_confidence=None,
+            confidence_level="low",
+            need_human_review=True,
+            review_reasons=review_reasons,
+            result_layer="parsing_issue",
+        ))
+        return {"consumed": True, "diff_counter": diff_counter, "suppressed_counter": suppressed_counter}
+
+    # likely_same_needs_review / real_text_difference 暂不在 Step 1 范围
+    return {"consumed": False, "diff_counter": diff_counter, "suppressed_counter": suppressed_counter}
+
+
+def _rematch_field(rematch_result, name: str):
+    if hasattr(rematch_result, name):
+        return getattr(rematch_result, name)
+    if isinstance(rematch_result, dict):
+        return rematch_result.get(name)
+    return None
 
 
 def _plain(value):
